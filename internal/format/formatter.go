@@ -124,6 +124,15 @@ func normalizeFrontmatter(yamlContent string, priorityFields []string) (string, 
 			}
 		})
 	}
+	// Aliases bind to the most recent definition of a name. Reordering a
+	// mapping with repeated anchors can silently rebind an alias on decode.
+	anchorNames := make(map[string]bool, len(owners))
+	for node := range owners {
+		if anchorNames[node.Anchor] {
+			return strings.TrimSuffix(yamlContent, "\n"), nil
+		}
+		anchorNames[node.Anchor] = true
+	}
 	order := make([]int, len(fields))
 	for i := range order {
 		order[i] = i

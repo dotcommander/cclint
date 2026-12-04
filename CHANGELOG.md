@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.65.2 (2026-12-04)
+
+### Fixed
+
+- Honor the configured root, exclusions, and symlink policy when linting Git-selected files. Unrelated deletions no longer trigger a full lint, and reference checks respect the selected discovery scope.
+- Reject malformed baselines even in quiet mode, and replace baseline snapshots atomically when recreating them.
+- Reject named pipes and other special component files rather than opening them during discovery or explicit file selection.
+- Preserve YAML alias bindings when formatting frontmatter that reuses an anchor name.
+
 ## v0.65.1 (2026-11-19)
 
 ### Changed

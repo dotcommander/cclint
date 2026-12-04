@@ -135,3 +135,16 @@ func TestFormatterPreservesRootMerge(t *testing.T) {
 		t.Fatalf("unstable merge formatting: %v\n%s\n%s", err, got, again)
 	}
 }
+
+func TestFormatterPreservesReboundYAMLAnchors(t *testing.T) {
+	t.Parallel()
+	input := "---\nz: &v first\ny: &v second\nzz: *v\n---\nBody\n"
+	got, err := (&SkillFormatter{}).Format(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fm, err := textutil.ParseYAMLFrontmatter(got)
+	if err != nil || fm.Data["zz"] != "second" {
+		t.Fatalf("formatted alias changed: %s (parse error %v)", got, err)
+	}
+}

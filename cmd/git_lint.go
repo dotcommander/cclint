@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/dotcommander/cclint/internal/discovery"
 	"github.com/dotcommander/cclint/internal/git"
-	"github.com/dotcommander/cclint/internal/lint"
 )
 
 // runGitLint lints files based on git status (--diff or --staged)
@@ -40,6 +40,10 @@ func runGitLint(opts executionOptions, cmd *lintCommand) error {
 		return runLint(opts)
 	}
 
+	if rootErr != nil {
+		return rootErr
+	}
+
 	// Get files from git
 	var changes git.FileChanges
 	if boolValue(cmd.Staged) {
@@ -53,50 +57,70 @@ func runGitLint(opts executionOptions, cmd *lintCommand) error {
 
 	// Git returns canonical repository paths; keep the explicit root's logical
 	// spelling for discovery, diagnostics and exclusions.
-	canonicalRoot, canonicalErr := filepath.EvalSymlinks(cfg.Root)
-	if canonicalErr != nil {
-		return fmt.Errorf("cannot resolve project root: %w", canonicalErr)
+	cfg.Root, err = filepath.Abs(cfg.Root)
+	if err != nil {
+		return fmt.Errorf("cannot resolve project root: %w", err)
 	}
-	selected := changes.Files[:0]
-	for _, file := range changes.Files {
-		relative, e := filepath.Rel(canonicalRoot, file)
-		if e == nil && filepath.IsLocal(relative) {
-			if !discovery.IsExcluded(filepath.ToSlash(relative), cfg.Exclude) {
-				// Without a --type override, LintFiles would fail on any changed
-				// file outside component directories (docs, README, .go, ...).
-				// Probe first and skip non-component files.
-				if stringValue(cmd.Type) == "" {
-					if _, e := discovery.DetectFileType(filepath.Join(cfg.Root, relative), cfg.Root); e != nil {
-						if !cfg.Quiet && cfg.Verbose {
-							fmt.Fprintf(os.Stderr, "Skipping non-component file: %s\n", filepath.ToSlash(relative))
-						}
-						continue
-					}
+	canonicalRoot, err := filepath.EvalSymlinks(cfg.Root)
+	if err != nil {
+		return fmt.Errorf("cannot resolve project root: %w", err)
+	}
+	eligiblePath := func(path string) (string, error) {
+		relative, err := filepath.Rel(canonicalRoot, path)
+		if err != nil {
+			return "", fmt.Errorf("cannot locate Git path %s relative to %s: %w", path, canonicalRoot, err)
+		}
+		if !filepath.IsLocal(relative) || discovery.IsExcluded(filepath.ToSlash(relative), cfg.Exclude) {
+			return "", nil
+		}
+		if stringValue(cmd.Type) == "" {
+			if _, err := discovery.DetectFileType(filepath.Join(cfg.Root, relative), cfg.Root); err != nil {
+				if !cfg.Quiet && cfg.Verbose {
+					fmt.Fprintf(os.Stderr, "Skipping non-component file: %s\n", filepath.ToSlash(relative))
 				}
-				selected = append(selected, filepath.Join(cfg.Root, relative))
+				return "", nil
 			}
+		}
+		return relative, nil
+	}
+
+	escape := strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`, "{", `\{`)
+	var deleted []string
+	for _, path := range changes.DeletedFiles {
+		relative, err := eligiblePath(filepath.Join(repoRoot, path))
+		if err != nil {
+			return err
+		}
+		if relative != "" {
+			// Exclusions use doublestar syntax. A Git filename is literal.
+			deleted = append(deleted, escape.Replace(filepath.ToSlash(relative)))
 		}
 	}
-	changes.Files = selected
-	if changes.HasRelevantDeletion() {
-		for _, deleted := range changes.DeletedFiles {
-			absolute := filepath.Join(repoRoot, deleted)
-			relative, e := filepath.Rel(canonicalRoot, absolute)
-			if e == nil && filepath.IsLocal(relative) {
-				cfg.Exclude = append(cfg.Exclude, filepath.ToSlash(relative))
-			}
-		}
+	if len(deleted) > 0 {
+		cfg.Exclude = append(cfg.Exclude, deleted...)
 		return runLintWithConfig(cfg, opts)
 	}
 
-	if len(changes.Files) == 0 {
+	discoverer := discovery.NewFileDiscovery(cfg.Root, cfg.FollowSymlinks)
+	selected := changes.Files[:0]
+	for _, file := range changes.Files {
+		relative, err := eligiblePath(file)
+		if err != nil {
+			return err
+		}
+		if relative != "" && discoverer.AllowsPath(relative) {
+			selected = append(selected, filepath.Join(cfg.Root, relative))
+		}
+	}
+
+	if len(selected) == 0 {
 		if !cfg.Quiet {
 			fmt.Println("No files to lint")
 		}
 		return nil
 	}
 
-	summary, err := lint.LintFiles(changes.Files, cfg.Root, stringValue(cmd.Type), cfg.Quiet, cfg.Verbose, !cfg.Schemas.Enabled, cfg.Schemas.Extensions)
+	summary, err := lintSelectedFiles(cfg, selected, cfg.Root, stringValue(cmd.Type))
 	if err != nil {
 		return err
 	}

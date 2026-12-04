@@ -7,7 +7,6 @@ import (
 
 	"github.com/dotcommander/cclint/internal/config"
 	"github.com/dotcommander/cclint/internal/discovery"
-	"github.com/dotcommander/cclint/internal/lint"
 	"golang.org/x/term"
 )
 
@@ -181,7 +180,7 @@ func runSingleFileLint(opts executionOptions, cmd *lintCommand, files []string) 
 	if selectionRoot == "" && cfg.RootExplicit {
 		selectionRoot = cfg.Root
 	}
-	summary, err := lint.LintFiles(files, selectionRoot, stringValue(cmd.Type), cfg.Quiet, cfg.Verbose, !cfg.Schemas.Enabled, cfg.Schemas.Extensions)
+	summary, err := lintSelectedFiles(cfg, files, selectionRoot, stringValue(cmd.Type))
 	if err != nil {
 		return err
 	}

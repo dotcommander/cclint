@@ -218,3 +218,29 @@ func TestLoadInvalidJSON(t *testing.T) {
 		t.Error("Expected error when loading invalid JSON")
 	}
 }
+
+func TestRefreshPublishesNewBaselineAtomically(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "baseline.json")
+	old := &Baseline{Version: "1.0"}
+	if err := old.SaveBaseline(path); err != nil {
+		t.Fatal(err)
+	}
+	// A second name for the old inode makes in-place truncation observable.
+	previous := filepath.Join(dir, "previous.json")
+	if err := os.Link(path, previous); err != nil {
+		t.Fatal(err)
+	}
+	if err := CreateBaseline(nil).SaveBaseline(path); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadBaseline(previous)
+	if err != nil || got.Version != old.Version {
+		t.Fatalf("previous snapshot changed: %+v, %v", got, err)
+	}
+	got, err = LoadBaseline(path)
+	if err != nil || got.Version != CreateBaseline(nil).Version {
+		t.Fatalf("new snapshot: %+v, %v", got, err)
+	}
+}

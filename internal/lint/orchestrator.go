@@ -66,8 +66,8 @@ func (o *Orchestrator) Run() (*Result, error) {
 
 	// Load baseline if requested
 	b, err := o.loadBaseline(baselineFile)
-	if err != nil && !o.cfg.Quiet {
-		fmt.Fprintf(os.Stderr, "Warning: Failed to load baseline: %v\n", err)
+	if err != nil {
+		return nil, err
 	}
 
 	// Track totals across all linters
@@ -199,7 +199,7 @@ func (o *Orchestrator) resolveBaselinePath() string {
 
 // loadBaseline loads the baseline file if baseline mode is enabled.
 func (o *Orchestrator) loadBaseline(baselineFile string) (*baseline.Baseline, error) {
-	if !o.opts.UseBaseline && !o.opts.CreateBaseline {
+	if !o.opts.UseBaseline || o.opts.CreateBaseline {
 		return nil, nil
 	}
 

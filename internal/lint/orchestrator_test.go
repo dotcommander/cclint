@@ -307,3 +307,24 @@ func TestRunFiltersBaseline(t *testing.T) {
 		t.Fatalf("filtered result = %+v", result)
 	}
 }
+
+func TestFullLintRejectsMalformedBaselineAndCanRecreateIt(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	path := filepath.Join(root, "baseline.json")
+	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{Root: root, Quiet: true}
+	opts := OrchestratorConfig{BaselinePath: path, UseBaseline: true}
+	if _, err := NewOrchestrator(cfg, opts).Run(); err == nil {
+		t.Fatal("quiet lint accepted malformed baseline")
+	}
+	opts.CreateBaseline = true
+	if _, err := NewOrchestrator(cfg, opts).Run(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := baseline.LoadBaseline(path); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -65,7 +65,11 @@ func (fd *FileDiscovery) findFilesByPatternMode(patterns []string, fileType File
 			// A **-leading glob full-walks the root; bound it. All default
 			// registry patterns are literal-prefixed, so this guard only
 			// protects future registry entries from unbounded walks.
-			files = append(files, fd.boundedStarWalkMode(pattern, fileType, loadContents)...)
+			matches, err := fd.boundedStarWalkMode(pattern, fileType, loadContents)
+			if err != nil {
+				return nil, err
+			}
+			files = append(files, matches...)
 			continue
 		}
 		// Use doublestar for glob matching with ** patterns
@@ -79,7 +83,10 @@ func (fd *FileDiscovery) findFilesByPatternMode(patterns []string, fileType File
 		}
 
 		for _, match := range matches {
-			f, ok := fd.processMatchMode(match, fileType, loadContents)
+			f, ok, err := fd.processMatchMode(match, fileType, loadContents)
+			if err != nil {
+				return nil, err
+			}
 			if ok {
 				files = append(files, f)
 			}
@@ -89,9 +96,9 @@ func (fd *FileDiscovery) findFilesByPatternMode(patterns []string, fileType File
 	return files, nil
 }
 
-func (fd *FileDiscovery) boundedStarWalkMode(pattern string, fileType FileType, loadContents bool) []File {
+func (fd *FileDiscovery) boundedStarWalkMode(pattern string, fileType FileType, loadContents bool) ([]File, error) {
 	var files []File
-	_ = fs.WalkDir(os.DirFS(fd.rootPath), ".", func(p string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(os.DirFS(fd.rootPath), ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil // skip unreadable entries, keep walking
 		}
@@ -102,30 +109,38 @@ func (fd *FileDiscovery) boundedStarWalkMode(pattern string, fileType FileType, 
 			return nil
 		}
 		if ok, matchErr := doublestar.Match(pattern, p); matchErr == nil && ok {
-			if f, ok := fd.processMatchMode(p, fileType, loadContents); ok {
+			f, found, err := fd.processMatchMode(p, fileType, loadContents)
+			if err != nil {
+				return err
+			}
+			if found {
 				files = append(files, f)
 			}
 		}
 		return nil
 	})
-	return files
+	return files, err
 }
 
-func (fd *FileDiscovery) processMatchMode(match string, fileType FileType, loadContents bool) (File, bool) {
+func (fd *FileDiscovery) processMatchMode(match string, fileType FileType, loadContents bool) (File, bool, error) {
 	if !fd.AllowsPath(match) {
-		return File{}, false
+		return File{}, false, nil
 	}
 	fullPath := filepath.Join(fd.rootPath, match)
 	info, err := os.Stat(fullPath)
 	if err != nil || info.IsDir() {
-		return File{}, false
+		return File{}, false, nil
+	}
+
+	if !info.Mode().IsRegular() {
+		return File{}, false, fmt.Errorf("not a regular component file: %s", fullPath)
 	}
 
 	contents := ""
 	if loadContents {
 		data, err := os.ReadFile(fullPath)
 		if err != nil {
-			return File{}, false
+			return File{}, false, nil
 		}
 		contents = string(data)
 	} else {
@@ -133,7 +148,7 @@ func (fd *FileDiscovery) processMatchMode(match string, fileType FileType, loadC
 		// loading their contents merely to select them for formatting.
 		file, err := os.Open(fullPath)
 		if err != nil {
-			return File{}, false
+			return File{}, false, nil
 		}
 		_ = file.Close()
 	}
@@ -145,5 +160,5 @@ func (fd *FileDiscovery) processMatchMode(match string, fileType FileType, loadC
 		Size:     info.Size(),
 		Type:     fileType,
 		Contents: contents,
-	}, true
+	}, true, nil
 }

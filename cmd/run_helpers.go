@@ -126,6 +126,13 @@ func stringValueOr(value *string, fallback string) string {
 	return *value
 }
 
+func lintSelectedFiles(cfg *config.Config, files []string, root, typeOverride string) (*lint.LintSummary, error) {
+	return lint.LintFilesWithOptions(files, root, typeOverride, lint.LinterOptions{
+		Quiet: cfg.Quiet, Verbose: cfg.Verbose, Exclude: cfg.Exclude, FollowSymlinks: cfg.FollowSymlinks,
+		SkipSchemaValidation: !cfg.Schemas.Enabled, SchemaExtensions: cfg.Schemas.Extensions,
+	})
+}
+
 func processSelected(cfg *config.Config, opts executionOptions, summary *lint.LintSummary) (*lint.Result, error) {
 	return lint.NewOrchestrator(cfg, lint.OrchestratorConfig{UseBaseline: boolValue(opts.baseline), CreateBaseline: boolValue(opts.baselineCreate), BaselinePath: stringValueOr(opts.baselinePath, ".cclintbaseline.json")}).ProcessSelected(summary)
 }

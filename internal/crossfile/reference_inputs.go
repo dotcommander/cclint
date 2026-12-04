@@ -34,8 +34,13 @@ func NewCrossFileValidator(files []discovery.File, rootPath ...string) *CrossFil
 		v.rootPath = rootPath[0]
 	}
 	if homeDir, err := os.UserHomeDir(); err == nil {
-		v.userScopeAgentDir = filepath.Join(homeDir, ".claude", "agents")
-		v.userScopeSkillDir = filepath.Join(homeDir, ".claude", "skills")
+		claudeDir := filepath.Join(homeDir, ".claude")
+		// When the selected layout owns the user components, its discovery
+		// index is authoritative, including files omitted by its policy.
+		if !sameDirectory(v.rootPath, homeDir) && !sameDirectory(v.rootPath, claudeDir) {
+			v.userScopeAgentDir = filepath.Join(claudeDir, "agents")
+			v.userScopeSkillDir = filepath.Join(claudeDir, "skills")
+		}
 	}
 
 	// Index files. User-space agents (agents/**/*.md) are processed first so they
@@ -68,6 +73,18 @@ func NewCrossFileValidator(files []discovery.File, rootPath ...string) *CrossFil
 	}
 
 	return v
+}
+
+func sameDirectory(first, second string) bool {
+	if first == "" {
+		return false
+	}
+	a, err := os.Stat(first)
+	if err != nil {
+		return false
+	}
+	b, err := os.Stat(second)
+	return err == nil && os.SameFile(a, b)
 }
 
 // checkUnusedAllowedTools detects tools declared in allowed-tools but never used.

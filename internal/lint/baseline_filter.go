@@ -86,10 +86,6 @@ func recalculateTotals(summary *LintSummary) {
 		totalErrors += len(result.Errors)
 		totalWarnings += len(result.Warnings)
 		totalSuggestions += len(result.Suggestions)
-		if result.File == "" || result.Type == "memory" {
-			continue
-		}
-
 	}
 	for _, failed := range physicalFiles {
 		if failed {

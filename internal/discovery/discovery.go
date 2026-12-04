@@ -304,6 +304,10 @@ func ValidateFilePath(path string) (absPath string, err error) {
 		return "", fmt.Errorf("path is a directory, not a file: %s", absPath)
 	}
 
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("not a regular component file: %s", absPath)
+	}
+
 	// Check not empty
 	if info.Size() == 0 {
 		return "", fmt.Errorf("file is empty: %s", absPath)
@@ -502,12 +506,14 @@ func pathDepth(p string) int {
 // walk is bounded; directory symlinks are never followed (fs.WalkDir
 // semantics), which is the safe default for discovery.
 func (fd *FileDiscovery) boundedStarWalk(pattern string, fileType FileType) []File {
-	return fd.boundedStarWalkMode(pattern, fileType, true)
+	files, _ := fd.boundedStarWalkMode(pattern, fileType, true)
+	return files
 }
 
 // processMatch converts a glob match into a File, returning false if the match should be skipped.
 func (fd *FileDiscovery) processMatch(match string, fileType FileType) (File, bool) {
-	return fd.processMatchMode(match, fileType, true)
+	file, ok, _ := fd.processMatchMode(match, fileType, true)
+	return file, ok
 }
 
 // allowedPath checks every descendant component, including linked ancestors.

@@ -143,3 +143,20 @@ func TestAllowedToolsRepresentationEquivalence(t *testing.T) {
 		}
 	}
 }
+
+func TestUserScopeCannotRestoreExcludedSkillInHomeLayout(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	layout := filepath.Join(home, ".claude")
+	writeUserScopeSkill(t, filepath.Join(layout, "skills"), "excluded", "SKILL.md")
+	for _, root := range []string{layout, home} {
+		v := NewCrossFileValidator(nil, root)
+		if v.hasResolvableSkill("excluded") {
+			t.Fatalf("user fallback bypassed the filtered index for %s", root)
+		}
+	}
+	if !NewCrossFileValidator(nil, t.TempDir()).hasResolvableSkill("excluded") {
+		t.Fatal("a separate project lost its user-scope fallback")
+	}
+}

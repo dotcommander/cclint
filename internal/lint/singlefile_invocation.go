@@ -5,12 +5,13 @@ import (
 
 	"github.com/dotcommander/cclint/internal/crossfile"
 	"github.com/dotcommander/cclint/internal/cue"
+	"github.com/dotcommander/cclint/internal/discovery"
 )
 
 // singleFileInvocation owns only resources reused during one LintFiles call.
 // LintSingleFile and NewSingleFileLinterContext retain their independent state.
 type singleFileInvocation struct {
-	discovery DiscoveryCache
+	policy    crossfile.ReferencePolicy
 	validator *cue.Validator
 	// schemaErr is a soft LoadSchemas failure (per-file warning); extensionErr
 	// is fatal (extension files fail the run with the file named).
@@ -54,10 +55,10 @@ func (run *singleFileInvocation) crossFileValidator(rootPath string) (*crossfile
 		return index.validator, index.err
 	}
 
-	files, err := run.discovery.Get(root)
+	files, err := discovery.NewFileDiscovery(root, run.policy.FollowSymlinks).WithExclude(run.policy.Exclude).DiscoverFiles()
 	var validator *crossfile.CrossFileValidator
 	if err == nil && len(files) > 0 {
-		validator = crossfile.NewCrossFileValidator(files, root)
+		validator = crossfile.NewCrossFileValidator(files, root).WithReferencePolicy(run.policy)
 	}
 	if run.cross == nil {
 		run.cross = make(map[string]crossFileIndex)

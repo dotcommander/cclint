@@ -302,3 +302,54 @@ func captureFile(t *testing.T, target *os.File, action func()) string {
 	require.NoError(t, reader.Close())
 	return buf.String()
 }
+
+func TestGitLintUsesConfiguredRootAndReferenceScope(t *testing.T) {
+	repo := t.TempDir()
+	t.Chdir(repo)
+	t.Setenv("CCLINT_ROOT", "project")
+	for path, data := range map[string]string{
+		".cclintrc.json":                                `{"exclude":["skills/audit-private-fixture/**"]}`,
+		"project/agents/consumer.md":                    "---\nname: consumer\ndescription: Use PROACTIVELY for testing.\n---\n## Foundation\nSkill: audit-private-fixture\n## Workflow\nRead.\n",
+		"project/skills/audit-private-fixture/SKILL.md": "---\nname: audit-private-fixture\ndescription: Use for testing.\n---\nPrivate.\n",
+		"project/.claude/notes.md":                      "Not a component.\n",
+		"other/agents/sibling.md":                       "Sibling.\n",
+	} {
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+		requireWriteFile(t, path, data)
+	}
+	git := func(args ...string) {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-c", "user.name=test", "-c", "user.email=test@example.com"}, args...)...).CombinedOutput()
+		require.NoError(t, err, "%s", out)
+	}
+	git("init", "-q")
+	git("add", "-f", ".")
+	git("commit", "-qm", "fixture")
+
+	format, report := "json", filepath.Join(t.TempDir(), "report.json")
+	opts := executionOptions{format: &format, output: &report}
+	savedExit := exitFunc
+	t.Cleanup(func() { exitFunc = savedExit })
+	exitCode := 0
+	exitFunc = func(code int) { exitCode = code }
+	staged := true
+	cmd := &lintCommand{Staged: &staged}
+
+	// Out-of-root, excluded and non-component deletions leave the selection empty.
+	git("rm", "--cached", "--", "other/agents/sibling.md", "project/skills/audit-private-fixture/SKILL.md", "project/.claude/notes.md")
+	require.NoError(t, runGitLint(opts, cmd))
+	require.NoFileExists(t, report)
+	require.Zero(t, exitCode)
+
+	git("reset", "-q", "HEAD")
+	agent := "project/agents/consumer.md"
+	data, err := os.ReadFile(agent)
+	require.NoError(t, err)
+	requireWriteFile(t, agent, string(data)+"Updated.\n")
+	git("add", "--", agent)
+	require.NoError(t, runGitLint(opts, cmd))
+	data, err = os.ReadFile(report)
+	require.NoError(t, err)
+	require.Contains(t, string(data), "Skill: audit-private-fixture references non-existent skill")
+	require.Equal(t, 1, exitCode)
+}

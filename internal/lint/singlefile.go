@@ -211,6 +211,13 @@ func lintSingleFileRequest(req SingleFileRequest) (*LintSummary, error) {
 //   - skipSchemaValidation: skip CUE schema validation (schemas.enabled=false)
 //   - schemaExtensions: CUE extension files unified with the embedded schemas
 func LintFiles(filePaths []string, rootPath, typeOverride string, quiet, verbose bool, skipSchemaValidation bool, schemaExtensions map[string]any) (*LintSummary, error) {
+	return LintFilesWithOptions(filePaths, rootPath, typeOverride, LinterOptions{
+		Quiet: quiet, Verbose: verbose, SkipSchemaValidation: skipSchemaValidation, SchemaExtensions: schemaExtensions,
+	})
+}
+
+// LintFilesWithOptions uses the same reference discovery policy as batch lint.
+func LintFilesWithOptions(filePaths []string, rootPath, typeOverride string, opts LinterOptions) (*LintSummary, error) {
 	if len(filePaths) == 0 {
 		return nil, fmt.Errorf("no files specified")
 	}
@@ -230,8 +237,9 @@ func LintFiles(filePaths []string, rootPath, typeOverride string, quiet, verbose
 	// The state lives only for this call; discovery and reference indexes are
 	// shared per root while CUE schemas are shared across all selected files.
 	invocation := &singleFileInvocation{
-		skipSchema:       skipSchemaValidation,
-		schemaExtensions: schemaExtensions,
+		policy:           crossfile.ReferencePolicy{Exclude: opts.Exclude, FollowSymlinks: opts.FollowSymlinks},
+		skipSchema:       opts.SkipSchemaValidation,
+		schemaExtensions: opts.SchemaExtensions,
 	}
 
 	var firstRoot string
@@ -246,10 +254,10 @@ func LintFiles(filePaths []string, rootPath, typeOverride string, quiet, verbose
 			FilePath:             fh.Path,
 			RootPath:             rootPath,
 			TypeOverride:         effectiveType,
-			Quiet:                quiet,
-			Verbose:              verbose,
-			SkipSchemaValidation: skipSchemaValidation,
-			SchemaExtensions:     schemaExtensions,
+			Quiet:                opts.Quiet,
+			Verbose:              opts.Verbose,
+			SkipSchemaValidation: opts.SkipSchemaValidation,
+			SchemaExtensions:     opts.SchemaExtensions,
 			invocation:           invocation,
 		})
 		if err != nil {
