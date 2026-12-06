@@ -2,11 +2,11 @@ package cue
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 
 	"cuelang.org/go/cue"
+	"github.com/dotcommander/cclint/internal/discovery"
 )
 
 // LoadExtensions unifies user-supplied CUE constraint files with the embedded
@@ -41,7 +41,7 @@ func (v *Validator) LoadExtensions(rootPath string, exts map[string]any) error {
 			return err
 		}
 		for _, path := range paths {
-			content, err := os.ReadFile(path)
+			content, _, err := discovery.ReadRegularFileBounded(path, discovery.MaxComponentFileBytes)
 			if err != nil {
 				return fmt.Errorf("schemas.extensions[%q]: read extension file %s: %w", key, path, err)
 			}

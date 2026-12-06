@@ -37,11 +37,6 @@ func (v *CrossFileValidator) ValidateSkillReferences(rootPath string) []cue.Vali
 	return errors
 }
 
-// validateSingleSkillRefs checks a single skill file for phantom and orphaned refs.
-func validateSingleSkillRefs(rootPath, relPath, contents string) []cue.ValidationError {
-	return (&CrossFileValidator{}).validateSingleSkillRefs(rootPath, relPath, contents)
-}
-
 // extractMentionedRefs returns a sorted, deduplicated list of reference filenames
 // mentioned in the skill content (e.g. "foo.md" from "references/foo.md").
 //

@@ -1,6 +1,7 @@
 package textutil
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -166,8 +167,8 @@ func TestValidateAllowedTools(t *testing.T) {
 func TestKnownToolsArtifactFamily(t *testing.T) {
 	t.Parallel()
 	for _, tool := range []string{"Artifact", "ArtifactComments", "ArtifactData", "ArtifactCheck"} {
-		if !KnownTools[tool] {
-			t.Errorf("KnownTools missing %s (Artifact tool family, binary-verified v2.1.318)", tool)
+		if warnings := ValidateAllowedTools(map[string]any{"tools": tool}, "agent.md", ""); len(warnings) != 0 {
+			t.Errorf("tool %s produced warnings: %v", tool, warnings)
 		}
 	}
 }
@@ -478,5 +479,25 @@ func TestValidateToolFieldNameEdgeCases(t *testing.T) {
 				t.Errorf("ValidateToolFieldName() errors = %d, want %d", errCount, tt.wantErrors)
 			}
 		})
+	}
+}
+
+func TestFrontmatterGoToolForms(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		tool        string
+		wantWarning bool
+	}{
+		{"Read", false}, {"UnknownTool", true}, {"KillBash", true}, {"DBClient", true},
+		{"*", false}, {"Bash(npm:*)", false}, {"mcp__server__tool", true},
+	} {
+		warnings := ValidateAllowedTools(map[string]any{"tools": []any{tc.tool}}, "agent.md", "")
+		if tc.wantWarning {
+			if len(warnings) != 1 || !strings.Contains(warnings[0].Message, "Unknown tool '"+tc.tool+"'") {
+				t.Errorf("%q: expected unknown tool warning, got %v", tc.tool, warnings)
+			}
+		} else if len(warnings) != 0 {
+			t.Errorf("%q: unexpected warnings: %v", tc.tool, warnings)
+		}
 	}
 }

@@ -37,6 +37,10 @@ func expandDirectories(paths []string, typeOverride string) ([]fileWithHint, err
 // validation before inspecting directories. Expanded paths are absolute when
 // rooted, so single-file validation cannot prepend the root a second time.
 func expandDirectoriesAtRoot(paths []string, rootPath, typeOverride string) ([]fileWithHint, error) {
+	return expandDirectoriesWithPolicy(paths, rootPath, typeOverride, nil, false)
+}
+
+func expandDirectoriesWithPolicy(paths []string, rootPath, typeOverride string, exclude []string, followSymlinks bool) ([]fileWithHint, error) {
 	result := make([]fileWithHint, 0, len(paths))
 	for _, p := range paths {
 		directoryPath := p
@@ -65,6 +69,8 @@ func expandDirectoriesAtRoot(paths []string, rootPath, typeOverride string) ([]f
 			return nil, fmt.Errorf("cannot resolve directory %s: %w", p, err)
 		}
 
+		selector := discovery.NewFileDiscovery(detectionRoot, followSymlinks).WithExclude(exclude)
+
 		// Pre-check: can the directory name itself hint at a component type?
 		dirHint := ""
 		if typeOverride == "" {
@@ -77,8 +83,17 @@ func expandDirectoriesAtRoot(paths []string, rootPath, typeOverride string) ([]f
 			if err != nil {
 				return err
 			}
+			absPath, absErr := filepath.Abs(path)
+			if absErr != nil {
+				return absErr
+			}
+			relToRoot, relErr := filepath.Rel(detectionRoot, absPath)
+			inRoot := relErr == nil && filepath.IsLocal(relToRoot)
 			if d.IsDir() {
 				if path != absDir && strings.HasPrefix(d.Name(), ".") && d.Name() != ".claude" && d.Name() != ".claude-plugin" {
+					return fs.SkipDir
+				}
+				if inRoot && discovery.IsExcluded(filepath.ToSlash(relToRoot), exclude) {
 					return fs.SkipDir
 				}
 				return nil
@@ -87,13 +102,12 @@ func expandDirectoriesAtRoot(paths []string, rootPath, typeOverride string) ([]f
 			if ext != ".md" && ext != ".json" {
 				return nil
 			}
+			if inRoot && !selector.AllowsPath(filepath.ToSlash(relToRoot)) {
+				return nil
+			}
 			if typeOverride != "" {
 				result = append(result, fileWithHint{Path: path, TypeHint: typeOverride})
 				return nil
-			}
-			absPath, err := filepath.Abs(path)
-			if err != nil {
-				return err
 			}
 			if _, err := discovery.DetectFileType(absPath, detectionRoot); err == nil {
 				result = append(result, fileWithHint{Path: path})

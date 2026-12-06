@@ -203,6 +203,20 @@ func TestValidateComponentHooks(t *testing.T) {
 			hooks:          map[string]any{"TaskCompleted": validHook},
 			wantErrorCount: 1,
 		},
+		{
+			name: "rejects non-command hook type for components",
+			hooks: map[string]any{
+				"PreToolUse": []any{
+					map[string]any{
+						"matcher": "Bash",
+						"hooks": []any{
+							map[string]any{"type": "prompt", "prompt": "check"},
+						},
+					},
+				},
+			},
+			wantErrorCount: 1,
+		},
 	}
 
 	for _, tt := range tests {

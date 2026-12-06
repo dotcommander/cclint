@@ -103,23 +103,26 @@ func TestEmitFormattedModePrecedence(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "test.md")
 	require.NoError(t, os.WriteFile(path, []byte("original\n"), 0o600))
 
+	original, err := readFormatSource(path)
+	require.NoError(t, err)
+
 	stdout := captureFile(t, os.Stdout, func() {
-		require.NoError(t, emitFormatted(executionOptions{}, &fmtCommand{Check: true, Diff: true, Write: true}, path, "test.md", "original\n", "formatted\n"))
+		require.NoError(t, emitFormatted(executionOptions{}, &fmtCommand{Check: true, Diff: true, Write: true}, path, path, original, "formatted\n"))
 	})
-	assert.Equal(t, "test.md needs formatting\n", stdout)
+	assert.Equal(t, path+" needs formatting\n", stdout)
 	contents, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, "original\n", string(contents), "check must take precedence over diff and write")
 
 	stdout = captureFile(t, os.Stdout, func() {
-		require.NoError(t, emitFormatted(executionOptions{}, &fmtCommand{Diff: true, Write: true}, path, "test.md", "original\n", "formatted\n"))
+		require.NoError(t, emitFormatted(executionOptions{}, &fmtCommand{Diff: true, Write: true}, path, path, original, "formatted\n"))
 	})
-	assert.Contains(t, stdout, "--- test.md")
+	assert.Contains(t, stdout, "--- "+path)
 	contents, err = os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, "original\n", string(contents), "diff must take precedence over write")
 
-	require.NoError(t, emitFormatted(executionOptions{quiet: ptr(true)}, &fmtCommand{Write: true}, path, "test.md", "original\n", "formatted\n"))
+	require.NoError(t, emitFormatted(executionOptions{quiet: ptr(true)}, &fmtCommand{Write: true}, path, path, original, "formatted\n"))
 	contents, err = os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, "formatted\n", string(contents))
@@ -183,7 +186,9 @@ func TestAtomicFormatReplacementPreservesModeAndLink(t *testing.T) {
 	link := filepath.Join(root, "link.md")
 	require.NoError(t, os.WriteFile(target, []byte("original"), 0o640))
 	require.NoError(t, os.Symlink(target, link))
-	require.NoError(t, replaceFormattedFile(link, "formatted", os.Rename))
+	original, err := readFormatSource(link)
+	require.NoError(t, err)
+	require.NoError(t, replaceFormattedFile(link, original, "formatted", os.Rename))
 	info, err := os.Stat(target)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o640), info.Mode().Perm())
@@ -203,7 +208,9 @@ func TestAtomicFormatFailedRenamePreservesOriginal(t *testing.T) {
 	canonicalPath, err := filepath.EvalSymlinks(path)
 	require.NoError(t, err)
 	failure := errors.New("injected rename failure")
-	err = replaceFormattedFile(path, "replacement", func(source, target string) error {
+	original, err := readFormatSource(path)
+	require.NoError(t, err)
+	err = replaceFormattedFile(path, original, "replacement", func(source, target string) error {
 		assert.Equal(t, filepath.Dir(canonicalPath), filepath.Dir(source))
 		assert.Equal(t, canonicalPath, target)
 		prepared, readErr := os.ReadFile(source)
@@ -228,4 +235,53 @@ func assertNoFormatterTemps(t *testing.T, root string) {
 	for _, entry := range entries {
 		assert.False(t, strings.HasPrefix(entry.Name(), ".cclint-fmt-"), "left temporary %s", entry.Name())
 	}
+}
+
+func TestAtomicFormatRefusesStaleInput(t *testing.T) {
+	for _, replace := range []bool{false, true} {
+		path := filepath.Join(t.TempDir(), "agent.md")
+		require.NoError(t, os.WriteFile(path, []byte("original"), 0600))
+		source, err := readFormatSource(path)
+		require.NoError(t, err)
+		want := "editor changes"
+		if replace {
+			want = "original"
+			require.NoError(t, os.WriteFile(path+".new", []byte(want), 0600))
+			require.NoError(t, os.Rename(path+".new", path))
+		} else {
+			require.NoError(t, os.WriteFile(path, []byte(want), 0600))
+		}
+		require.ErrorContains(t, replaceFormattedFile(path, source, "formatted", os.Rename), "changed during formatting")
+		got, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, want, string(got))
+		assertNoFormatterTemps(t, filepath.Dir(path))
+	}
+}
+
+func TestFmtWriteParentRelativeFromSymlinkedCwd(t *testing.T) {
+	base := t.TempDir()
+	logicalRoot := filepath.Join(base, "workspace")
+	agentsDir := filepath.Join(logicalRoot, "agents")
+	realWork := filepath.Join(base, "real-work")
+	linkWork := filepath.Join(logicalRoot, "work")
+	require.NoError(t, os.MkdirAll(agentsDir, 0o755))
+	require.NoError(t, os.MkdirAll(realWork, 0o755))
+	require.NoError(t, os.Symlink(realWork, linkWork))
+
+	agentFile := filepath.Join(agentsDir, "sample.md")
+	unformatted := "---\nmodel: sonnet\nname: sample\ndescription: Review code.\n---\nBody\n"
+	require.NoError(t, os.WriteFile(agentFile, []byte(unformatted), 0o600))
+
+	t.Chdir(linkWork)
+	t.Setenv("PWD", linkWork)
+
+	changed, err := formatOneFile(executionOptions{quiet: ptr(true)}, &fmtCommand{Write: true}, "../agents/sample.md", logicalRoot)
+	require.NoError(t, err)
+	assert.True(t, changed)
+
+	got, err := os.ReadFile(agentFile)
+	require.NoError(t, err)
+	assert.NotEqual(t, unformatted, string(got))
+	assert.Contains(t, string(got), "name: sample\n")
 }

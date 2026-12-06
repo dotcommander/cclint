@@ -4,20 +4,21 @@ import (
 	"fmt"
 
 	"github.com/dotcommander/cclint/internal/cue"
+	"github.com/dotcommander/cclint/internal/surface"
 )
 
 // validateHooks validates hooks for settings (full event set)
 func validateHooks(hooks any, filePath string) []cue.ValidationError {
-	return validateHooksWithEvents(hooks, filePath, validHookEvents, eventLabel(validHookEvents))
+	return validateHooksWithEvents(hooks, filePath, surface.Settings)
 }
 
-// ValidateComponentHooks validates hooks for agents and skills (scoped event set)
+// ValidateComponentHooks validates hooks for agents, commands and skills (scoped event set)
 func ValidateComponentHooks(hooks any, filePath string) []cue.ValidationError {
-	return validateHooksWithEvents(hooks, filePath, validComponentHookEvents, eventLabel(validComponentHookEvents))
+	return validateHooksWithEvents(hooks, filePath, surface.Component)
 }
 
 // validateHooksWithEvents validates the hooks section with specified allowed events
-func validateHooksWithEvents(hooks any, filePath string, allowedEvents map[string]bool, eventLabel string) []cue.ValidationError {
+func validateHooksWithEvents(hooks any, filePath string, group surface.EventGroup) []cue.ValidationError {
 	var errors []cue.ValidationError
 
 	hooksMap, ok := hooks.(map[string]any)
@@ -31,19 +32,24 @@ func validateHooksWithEvents(hooks any, filePath string, allowedEvents map[strin
 		return errors
 	}
 
+	catalog, err := surface.Builtin()
+	if err != nil {
+		return []cue.ValidationError{{File: filePath, Message: err.Error(), Severity: cue.SeverityError, Source: cue.SourceCClintObserve}}
+	}
+
 	// Validate each event name and its hooks
 	for eventName, eventConfig := range hooksMap {
-		errors = append(errors, validateHookEvent(eventName, eventConfig, filePath, allowedEvents, eventLabel)...)
+		errors = append(errors, validateHookEvent(eventName, eventConfig, filePath, catalog, group)...)
 	}
 
 	return errors
 }
 
-func validateHookEvent(eventName string, eventConfig any, filePath string, allowedEvents map[string]bool, eventLabel string) []cue.ValidationError {
-	if !allowedEvents[eventName] {
+func validateHookEvent(eventName string, eventConfig any, filePath string, catalog *surface.Catalog, group surface.EventGroup) []cue.ValidationError {
+	if !catalog.HasEvent(group, eventName) {
 		return []cue.ValidationError{{
 			File:     filePath,
-			Message:  fmt.Sprintf("Unknown hook event '%s'. Valid events: %s", eventName, eventLabel),
+			Message:  fmt.Sprintf("Unknown hook event '%s'. Valid events: %s", eventName, catalog.EventLabel(group)),
 			Severity: cue.SeverityError,
 			Source:   cue.SourceAnthropicDocs,
 		}}
@@ -61,14 +67,14 @@ func validateHookEvent(eventName string, eventConfig any, filePath string, allow
 
 	var errors []cue.ValidationError
 	for i, hookMatcher := range hookArray {
-		errors = append(errors, validateHookMatcher(hookMatcher, eventName, i, filePath)...)
+		errors = append(errors, validateHookMatcher(hookMatcher, eventName, i, filePath, catalog, group)...)
 	}
 
 	return errors
 }
 
 // validateHookMatcher validates a single hook matcher entry within an event.
-func validateHookMatcher(hookMatcher any, eventName string, idx int, filePath string) []cue.ValidationError {
+func validateHookMatcher(hookMatcher any, eventName string, idx int, filePath string, catalog *surface.Catalog, group surface.EventGroup) []cue.ValidationError {
 	var errors []cue.ValidationError
 
 	hookMatcherMap, ok := hookMatcher.(map[string]any)
@@ -82,7 +88,7 @@ func validateHookMatcher(hookMatcher any, eventName string, idx int, filePath st
 	}
 
 	// Check for required 'matcher' field and validate toolName if present
-	errors = append(errors, validateHookMatcherField(hookMatcherMap, eventName, idx, filePath)...)
+	errors = append(errors, validateHookMatcherField(hookMatcherMap, eventName, idx, filePath, catalog)...)
 
 	// Check for required 'hooks' field
 	innerHooks, exists := hookMatcherMap["hooks"]
@@ -106,7 +112,7 @@ func validateHookMatcher(hookMatcher any, eventName string, idx int, filePath st
 	}
 
 	for j, innerHook := range innerHooksArray {
-		errors = append(errors, validateInnerHook(innerHook, eventName, idx, j, filePath)...)
+		errors = append(errors, validateInnerHook(innerHook, eventName, idx, j, filePath, catalog, group)...)
 	}
 
 	return errors
@@ -114,10 +120,10 @@ func validateHookMatcher(hookMatcher any, eventName string, idx int, filePath st
 
 // validateHookMatcherField validates the matcher field of a hook matcher entry.
 // 'matcher' is required only for tool-scoped events; lifecycle events omit it.
-func validateHookMatcherField(hookMatcherMap map[string]any, eventName string, idx int, filePath string) []cue.ValidationError {
+func validateHookMatcherField(hookMatcherMap map[string]any, eventName string, idx int, filePath string, catalog *surface.Catalog) []cue.ValidationError {
 	matcherVal, matcherExists := hookMatcherMap["matcher"]
 	if !matcherExists {
-		if matcherRequiredEvents[eventName] {
+		if catalog.HasEvent(surface.MatcherRequired, eventName) {
 			return []cue.ValidationError{{
 				File:     filePath,
 				Message:  fmt.Sprintf("Event '%s' hook %d: missing required field 'matcher'", eventName, idx),
@@ -144,11 +150,11 @@ func validateHookMatcherField(hookMatcherMap map[string]any, eventName string, i
 	}
 
 	location := fmt.Sprintf("Event '%s' hook %d matcher", eventName, idx)
-	return validateMatcherToolName(toolNameStr, location, filePath)
+	return validateMatcherToolName(toolNameStr, location, filePath, catalog)
 }
 
 // validateInnerHook validates a single inner hook entry (type, command/prompt fields).
-func validateInnerHook(innerHook any, eventName string, hookIdx, innerIdx int, filePath string) []cue.ValidationError {
+func validateInnerHook(innerHook any, eventName string, hookIdx, innerIdx int, filePath string, catalog *surface.Catalog, group surface.EventGroup) []cue.ValidationError {
 	fail := func(msg string) []cue.ValidationError {
 		return []cue.ValidationError{{
 			File:     filePath,
@@ -173,16 +179,20 @@ func validateInnerHook(innerHook any, eventName string, hookIdx, innerIdx int, f
 		return fail("'type' must be a string")
 	}
 
+	if group == surface.Component && hookTypeStr != cue.TypeCommand {
+		return fail(fmt.Sprintf("invalid type '%s'. Component hooks only support type: command", hookTypeStr))
+	}
 	if !validHookTypes[hookTypeStr] {
-		return fail(fmt.Sprintf("invalid type '%s'. Valid types: command, prompt, agent, http", hookTypeStr))
+		return fail(fmt.Sprintf("invalid type '%s'. Valid types: command, prompt, agent, http, mcp_tool", hookTypeStr))
 	}
 
-	hookCtx := hookContext{EventName: eventName, HookIdx: hookIdx, InnerIdx: innerIdx, FilePath: filePath}
+	hookCtx := hookContext{Catalog: catalog, EventName: eventName, HookIdx: hookIdx, InnerIdx: innerIdx, FilePath: filePath}
 	return validateInnerHookType(innerHookMap, hookTypeStr, hookCtx)
 }
 
 // hookContext holds context information for hook validation
 type hookContext struct {
+	Catalog   *surface.Catalog
 	EventName string
 	HookIdx   int
 	InnerIdx  int
@@ -204,6 +214,7 @@ var innerHookValidators = map[string]innerHookValidator{
 	cue.TypeCommand: validateCommandInnerHook,
 	"prompt":        validatePromptInnerHook,
 	cue.TypeHTTP:    validateHTTPInnerHook,
+	"mcp_tool":      validateMCPToolInnerHook,
 }
 
 func validateCommandInnerHook(hookMap map[string]any, ctx hookContext) []cue.ValidationError {
@@ -233,10 +244,10 @@ func validateCommandInnerHook(hookMap map[string]any, ctx hookContext) []cue.Val
 
 func validatePromptInnerHook(hookMap map[string]any, ctx hookContext) []cue.ValidationError {
 	var errors []cue.ValidationError
-	if !promptHookEvents[ctx.EventName] {
+	if !ctx.Catalog.HasEvent(surface.Prompt, ctx.EventName) {
 		errors = append(errors, cue.ValidationError{
 			File:     ctx.FilePath,
-			Message:  fmt.Sprintf("Event '%s' hook %d inner hook %d: event '%s' does not support prompt hooks. Prompt hooks only supported for: Stop, SubagentStop, UserPromptSubmit, PreToolUse, PermissionRequest", ctx.EventName, ctx.HookIdx, ctx.InnerIdx, ctx.EventName),
+			Message:  fmt.Sprintf("Event '%s' hook %d inner hook %d: event '%s' does not support prompt hooks. Prompt hooks only supported for: %s", ctx.EventName, ctx.HookIdx, ctx.InnerIdx, ctx.EventName, ctx.Catalog.EventLabel(surface.Prompt)),
 			Severity: cue.SeverityError,
 			Source:   cue.SourceAnthropicDocs,
 		})
@@ -263,4 +274,20 @@ func validateHTTPInnerHook(hookMap map[string]any, ctx hookContext) []cue.Valida
 		Severity: cue.SeverityError,
 		Source:   cue.SourceAnthropicDocs,
 	}}
+}
+
+func validateMCPToolInnerHook(hookMap map[string]any, ctx hookContext) []cue.ValidationError {
+	var errors []cue.ValidationError
+	for _, field := range []string{"server", "tool"} {
+		str, _ := hookMap[field].(string)
+		if str == "" {
+			errors = append(errors, cue.ValidationError{
+				File:     ctx.FilePath,
+				Message:  fmt.Sprintf("Event '%s' hook %d inner hook %d: type 'mcp_tool' requires '%s' field", ctx.EventName, ctx.HookIdx, ctx.InnerIdx, field),
+				Severity: cue.SeverityError,
+				Source:   cue.SourceAnthropicDocs,
+			})
+		}
+	}
+	return errors
 }

@@ -160,9 +160,13 @@ func extractMappingsFromRow(filePath, row string, routingCols []int) []TriggerMa
 // Returns warning-level ValidationErrors for each conflicting keyword.
 // Same keyword routing to the same target in multiple files is NOT a conflict.
 func (v *CrossFileValidator) DetectTriggerConflicts(rootPath string) []cue.ValidationError {
+	entries, err := v.referenceEntries(rootPath)
+	if err != nil {
+		return nil
+	}
 	keywordTargets := make(map[string][]triggerTargetEntry)
 
-	for _, entry := range v.referenceEntries(rootPath) {
+	for _, entry := range entries {
 		for _, m := range entry.mappings {
 			keywordTargets[m.Keyword] = append(keywordTargets[m.Keyword], triggerTargetEntry{
 				target:  m.Target,

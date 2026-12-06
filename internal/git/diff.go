@@ -1,6 +1,7 @@
 package git
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,9 @@ import (
 	"strings"
 	"time"
 )
+
+// ErrNotGitRepo indicates the target directory is outside any Git working tree.
+var ErrNotGitRepo = errors.New("not a git repository")
 
 // defaultGitTimeout bounds every git probe invoked by this package. Pre-commit
 // style workflows must fail promptly rather than hang on a stalled git index
@@ -25,25 +29,40 @@ func SetGitTimeout(d time.Duration) time.Duration {
 	return prev
 }
 
-// gitCommand returns an exec.Cmd whose lifetime is bounded by defaultGitTimeout
-// and whose working directory is rootPath. Centralizes deadline + cwd wiring so
-// every git probe in this package picks up the same policy.
-func gitCommand(rootPath string, args ...string) (*exec.Cmd, context.CancelFunc) {
+// gitCommand returns a context and exec.Cmd bounded by defaultGitTimeout
+// with working directory rootPath and process-group teardown configured.
+func gitCommand(rootPath string, args ...string) (context.Context, *exec.Cmd, context.CancelFunc) {
 	ctx, cancel := context.WithTimeout(context.Background(), defaultGitTimeout)
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = rootPath
-	return cmd, cancel
+	configureGitProcessGroup(cmd)
+	return ctx, cmd, cancel
+}
+
+func runGitOutput(rootPath string, args ...string) (stdout, stderr []byte, ctxErr, err error) {
+	ctx, cmd, cancel := gitCommand(rootPath, args...)
+	defer cancel()
+
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	err = cmd.Run()
+	return outBuf.Bytes(), errBuf.Bytes(), ctx.Err(), err
 }
 
 // gitTimeoutError annotates an exec error with the configured deadline when
 // the context was cancelled, so callers get an actionable message instead of
 // the opaque "signal: killed".
-func gitTimeoutError(op string, err error, output []byte) error {
-	if errors.Is(err, context.DeadlineExceeded) {
+func gitTimeoutError(op string, ctxErr, err error, stderr []byte) error {
+	if errors.Is(ctxErr, context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
 		return fmt.Errorf("git %s timed out after %s", op, defaultGitTimeout)
 	}
-	if len(output) > 0 {
-		return fmt.Errorf("git %s failed: %w: %s", op, err, output)
+	trimmed := bytes.TrimSpace(stderr)
+	if len(trimmed) > 0 {
+		if strings.Contains(strings.ToLower(string(trimmed)), "not a git repository") {
+			return fmt.Errorf("git %s failed: %w: %s", op, ErrNotGitRepo, trimmed)
+		}
+		return fmt.Errorf("git %s failed: %w: %s", op, err, trimmed)
 	}
 	return fmt.Errorf("git %s failed: %w", op, err)
 }
@@ -80,14 +99,12 @@ func GetStagedChanges(rootPath string) (FileChanges, error) {
 	}
 
 	// Get staged files relative to git root
-	cmd, cancel := gitCommand(rootPath, "diff", "--name-status", "-z", "--no-renames", "--staged")
-	defer cancel()
-	output, err := cmd.CombinedOutput()
+	stdout, stderr, ctxErr, err := runGitOutput(rootPath, "diff", "--name-status", "-z", "--no-renames", "--staged")
 	if err != nil {
-		return FileChanges{}, gitTimeoutError("diff --staged", err, output)
+		return FileChanges{}, gitTimeoutError("diff --staged", ctxErr, err, stderr)
 	}
 
-	return parseNameStatusChanges(output, rootPath)
+	return parseNameStatusChanges(stdout, rootPath)
 }
 
 // GetChangedFiles returns absolute paths of all uncommitted changes (staged + unstaged).
@@ -111,22 +128,18 @@ func GetChangedFileChanges(rootPath string) (FileChanges, error) {
 	}
 
 	// Check if there are any commits
-	checkCmd, cancelCheck := gitCommand(rootPath, "rev-parse", "HEAD")
-	checkErr := checkCmd.Run()
-	cancelCheck()
+	_, checkStderr, checkCtxErr, checkErr := runGitOutput(rootPath, "rev-parse", "HEAD")
 	if checkErr != nil {
-		if errors.Is(checkErr, context.DeadlineExceeded) {
-			return FileChanges{}, gitTimeoutError("rev-parse HEAD", checkErr, nil)
+		if errors.Is(checkCtxErr, context.DeadlineExceeded) || errors.Is(checkErr, context.DeadlineExceeded) {
+			return FileChanges{}, gitTimeoutError("rev-parse HEAD", checkCtxErr, checkErr, checkStderr)
 		}
 		// No commits yet: preserve staged addition status against the empty tree,
 		// then add untracked files separately. Worktree absence is not deletion.
-		cmd, cancel := gitCommand(rootPath, "diff", "--cached", "--name-status", "-z", "--no-renames")
-		defer cancel()
-		output, err := cmd.CombinedOutput()
+		stdout, stderr, ctxErr, err := runGitOutput(rootPath, "diff", "--cached", "--name-status", "-z", "--no-renames")
 		if err != nil {
-			return FileChanges{}, gitTimeoutError("diff --cached", err, output)
+			return FileChanges{}, gitTimeoutError("diff --cached", ctxErr, err, stderr)
 		}
-		changes, err := parseNameStatusChanges(output, rootPath)
+		changes, err := parseNameStatusChanges(stdout, rootPath)
 		if err != nil {
 			return FileChanges{}, err
 		}
@@ -139,11 +152,9 @@ func GetChangedFileChanges(rootPath string) (FileChanges, error) {
 	}
 
 	// Get all changed files (staged + unstaged) relative to git root
-	cmd, cancel := gitCommand(rootPath, "diff", "--name-status", "-z", "--no-renames", "HEAD")
-	defer cancel()
-	output, err := cmd.CombinedOutput()
+	stdout, stderr, ctxErr, err := runGitOutput(rootPath, "diff", "--name-status", "-z", "--no-renames", "HEAD", "--")
 	if err != nil {
-		return FileChanges{}, gitTimeoutError("diff HEAD", err, output)
+		return FileChanges{}, gitTimeoutError("diff HEAD", ctxErr, err, stderr)
 	}
 
 	untracked, err := getUntrackedFiles(rootPath)
@@ -151,7 +162,7 @@ func GetChangedFileChanges(rootPath string) (FileChanges, error) {
 		return FileChanges{}, err
 	}
 
-	changes, err := parseNameStatusChanges(output, rootPath)
+	changes, err := parseNameStatusChanges(stdout, rootPath)
 	if err != nil {
 		return FileChanges{}, err
 	}
@@ -161,18 +172,16 @@ func GetChangedFileChanges(rootPath string) (FileChanges, error) {
 
 // RepositoryRoot resolves the working-tree top level from any descendant.
 func RepositoryRoot(path string) (string, error) {
-	cmd, cancel := gitCommand(path, "rev-parse", "--show-toplevel")
-	defer cancel()
-	output, err := cmd.CombinedOutput()
+	stdout, stderr, ctxErr, err := runGitOutput(path, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return "", gitTimeoutError("rev-parse --show-toplevel", err, output)
+		return "", gitTimeoutError("rev-parse --show-toplevel", ctxErr, err, stderr)
 	}
-	return filepath.Clean(strings.TrimSpace(string(output))), nil
+	return filepath.Clean(strings.TrimSpace(string(stdout))), nil
 }
 
 // IsGitRepo checks if the given directory is within a git repository.
 func IsGitRepo(rootPath string) bool {
-	cmd, cancel := gitCommand(rootPath, "rev-parse", "--git-dir")
+	_, cmd, cancel := gitCommand(rootPath, "rev-parse", "--git-dir")
 	defer cancel()
 	cmd.Stderr = nil // Suppress error output
 	err := cmd.Run()

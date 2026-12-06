@@ -43,31 +43,51 @@ func NewCrossFileValidator(files []discovery.File, rootPath ...string) *CrossFil
 		}
 	}
 
-	// Index files. User-space agents (agents/**/*.md) are processed first so they
-	// always win over plugin-shipped agents of the same bare name.
-	// Two passes: (1) user-space agents/skills/commands, (2) plugin agents (fill gaps only).
+	// Index files. User-space components are processed first so they always win
+	// over plugin-shipped components of the same bare name.
+	// Two passes: (1) user-space components, (2) plugin components (never overwrite user-space).
+	userAgents := make(map[string]bool)
+	userSkills := make(map[string]bool)
+	userCommands := make(map[string]bool)
 	for _, f := range files {
+		if isPluginRelPath(f.RelPath) {
+			continue // handled in second pass
+		}
 		switch f.Type {
 		case discovery.FileTypeAgent:
-			if isPluginAgentRelPath(f.RelPath) {
-				continue // handled in second pass
-			}
 			name := ExtractAgentName(f.RelPath)
 			v.agents[name] = f
+			userAgents[name] = true
 		case discovery.FileTypeSkill:
 			name := ExtractSkillName(f.RelPath)
 			v.skills[name] = f
+			userSkills[name] = true
 		case discovery.FileTypeCommand:
 			name := ExtractCommandName(f.RelPath)
 			v.commands[name] = f
+			userCommands[name] = true
 		}
 	}
-	// Second pass: plugin agents fill gaps — never overwrite a user-space entry.
+	// Second pass: plugin components cannot overwrite a user-space entry.
 	for _, f := range files {
-		if f.Type == discovery.FileTypeAgent && isPluginAgentRelPath(f.RelPath) {
+		if !isPluginRelPath(f.RelPath) {
+			continue
+		}
+		switch f.Type {
+		case discovery.FileTypeAgent:
 			name := ExtractAgentName(f.RelPath)
-			if _, exists := v.agents[name]; !exists {
+			if !userAgents[name] {
 				v.agents[name] = f
+			}
+		case discovery.FileTypeSkill:
+			name := ExtractSkillName(f.RelPath)
+			if !userSkills[name] {
+				v.skills[name] = f
+			}
+		case discovery.FileTypeCommand:
+			name := ExtractCommandName(f.RelPath)
+			if !userCommands[name] {
+				v.commands[name] = f
 			}
 		}
 	}
@@ -162,7 +182,7 @@ func (v *CrossFileValidator) hasUserSkillFile(name string) bool {
 	}
 	for _, filename := range []string{"SKILL.md", "skill.md"} {
 		info, err := os.Stat(filepath.Join(v.userScopeSkillDir, name, filename))
-		if err == nil && !info.IsDir() {
+		if err == nil && info.Mode().IsRegular() {
 			return true
 		}
 	}

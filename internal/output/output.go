@@ -3,7 +3,6 @@ package output
 import (
 	"bytes"
 	"fmt"
-	"os"
 	"time"
 
 	"github.com/dotcommander/cclint/internal/config"
@@ -42,7 +41,7 @@ func FormatSummary(cfg *config.Config, summary *lint.LintSummary) error {
 		if err := console.Format(summary); err != nil {
 			return err
 		}
-		return os.WriteFile(cfg.Output, buffer.Bytes(), 0600)
+		return writeReport(cfg.Output, buffer.Bytes())
 	}
 	return formatter.Format(summary)
 }

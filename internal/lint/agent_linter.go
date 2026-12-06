@@ -100,15 +100,6 @@ func (l *AgentLinter) PostProcessBatch(ctx *LinterContext, summary *LintSummary)
 	}
 }
 
-// reportCycleError reports a cycle error to all agents involved in the cycle.
-func (l *AgentLinter) reportCycleError(summary *LintSummary, cycle crossfile.Cycle, cycleDesc string) {
-	agentsInCycle := extractAgentsFromCycle(cycle.Path)
-
-	for agentName := range agentsInCycle {
-		addCycleToSummary(summary, agentName, cycleDesc)
-	}
-}
-
 // extractAgentsFromCycle extracts agent names from cycle path nodes.
 func extractAgentsFromCycle(path []string) map[string]bool {
 	agentsInCycle := make(map[string]bool)

@@ -222,7 +222,7 @@ func LintFilesWithOptions(filePaths []string, rootPath, typeOverride string, opt
 		return nil, fmt.Errorf("no files specified")
 	}
 
-	expanded, err := expandDirectoriesAtRoot(filePaths, rootPath, typeOverride)
+	expanded, err := expandDirectoriesWithPolicy(filePaths, rootPath, typeOverride, opts.Exclude, opts.FollowSymlinks)
 	if err != nil {
 		return nil, err
 	}

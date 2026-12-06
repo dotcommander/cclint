@@ -73,8 +73,8 @@ For each changelog entry, classify against these domains:
 | CUE schema (command) | New command frontmatter field | `internal/cue/schemas/command.cue` |
 | CUE schema (skill) | New skill frontmatter field | `internal/cue/schemas/skill.cue` |
 | CUE schema (settings) | New settings field, new setting type | `internal/cue/schemas/settings.cue` |
-| Hook events | New hook event name, changed hook behavior | `internal/lint/settings.go` |
-| Known tools | New tool name in allowed-tools | `internal/textutil/lineutil.go` |
+| Hook events | New hook event name or changed event capabilities | `internal/surface/surface.cue` (`#HookEvents`) |
+| Known tools | New built-in tool name | `internal/surface/surface.cue` (`#ToolCatalog`) |
 | Lint rules (agents) | New agent validation requirement, naming rule | `internal/lint/agent_linter.go` |
 | Lint rules (skills) | New skill validation requirement | `internal/lint/skill_linter.go` |
 | Lint rules (commands) | New command validation requirement | `internal/lint/command_linter.go` |
@@ -168,7 +168,7 @@ rg -a -o '.{0,100}<candidateKey>.{0,180}' "$BIN" | head -5
 Use the surrounding evidence to determine the shape (string, array, bool,
 enum, or union). A matching snippet alone may be ambiguous or incomplete; if
 it does not establish the shape, leave the candidate unverified. For names
-already modeled (KnownTools, knownPluginFields, schema fields), check for
+already modeled (#ToolCatalog, knownPluginFields, schema fields), check for
 actual changes before editing.
 
 ### Phase 3 — Root judgment (no dispatch)
@@ -211,10 +211,10 @@ aliases + test entries), using the Phase 4 spans as literal old→new edits:
 - Code + tests land together in the same group — never separate them.
 - **Minimal-edit constraint:** make only the edits the confirmed list
   specifies; do not refactor, split, or reorganize files beyond them.
-- **Doc-sync**: when changing code values, update the matching docs in the
-  same group — hook events → `docs/rules/settings.md` +
-  `docs/reference/schemas.md`; Known tools → `docs/reference/schemas.md`;
-  schema fields → `docs/reference/schemas.md`.
+- For a new event or built-in tool, add one catalog entry and a regression
+  case for the affected lint path. Record the version-specific addition in
+  the Phase 6 sweep ledger. The reference docs link to the catalog.
+- For schema field changes, update `docs/reference/schemas.md` in the same group.
 - After all groups, select a focused build and test for the affected packages
   (for example, `go build ./...` and `go test ./internal/cue/ ./internal/lint/`
   when those packages changed). Fix task-owned failures; rerun only affected
@@ -289,21 +289,18 @@ Close:
 Changelog says: "Added `WorktreeCreate` hook event"
 
 1. Phase 2: `rg -a -o '.{0,100}WorktreeCreate.{0,180}' "$BIN"` — confirm event name
-2. Edit `internal/lint/settings.go` valid events map + `internal/cue/schemas/settings.cue` hook event enum
+2. Add the event to `#HookEvents` in `internal/surface/surface.cue`. Set `component`, `prompt`, and `matcherRequired` where supported.
 3. Add test case in `internal/lint/settings_hooks_test.go`
-4. Doc-sync: `docs/rules/settings.md` + `docs/reference/schemas.md`
-5. Phase 6: lint-surface.md surface entry + Operational Context bullet
+4. Phase 6: record the addition in the sweep ledger and update its current event count.
 
 ### New tool name
 
 Changelog says: "Added `EnterWorktree` tool"
 
 1. Phase 2: grep the binary for the tool name and its enum neighborhood
-2. Edit `internal/textutil/lineutil.go` `KnownTools` (the CUE `#KnownTool`
-   union is generated from it — no `.cue` edit)
+2. Add the tool to `#ToolCatalog` in `internal/surface/surface.cue`. A regular entry feeds both Go lookups and `#KnownTool`.
 3. Add test case in `internal/textutil/lineutil_test.go`
-4. Doc-sync: `docs/reference/schemas.md` Known Tools section
-5. Phase 6: lint-surface.md surface entry
+4. Phase 6: record the addition in the sweep ledger.
 
 ## Success Criteria
 

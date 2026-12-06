@@ -5,6 +5,7 @@ package crossfile
 type referenceSnapshot struct {
 	root    string
 	entries []referenceEntry
+	err     error
 }
 
 type referenceEntry struct {
@@ -17,20 +18,24 @@ type referenceEntry struct {
 // Callers should discard the returned validator after the batch completes.
 func (v *CrossFileValidator) WithReferenceSnapshot(root string) *CrossFileValidator {
 	batch := *v
-	batch.referenceSnapshot = &referenceSnapshot{root: root, entries: v.readReferenceEntries(root)}
+	entries, err := v.readReferenceEntries(root)
+	batch.referenceSnapshot = &referenceSnapshot{root: root, entries: entries, err: err}
 	return &batch
 }
 
-func (v *CrossFileValidator) referenceEntries(root string) []referenceEntry {
+func (v *CrossFileValidator) referenceEntries(root string) ([]referenceEntry, error) {
 	if v.referenceSnapshot != nil && v.referenceSnapshot.root == root {
-		return v.referenceSnapshot.entries
+		return v.referenceSnapshot.entries, v.referenceSnapshot.err
 	}
 	return v.readReferenceEntries(root)
 }
 
-func (v *CrossFileValidator) readReferenceEntries(root string) []referenceEntry {
+func (v *CrossFileValidator) readReferenceEntries(root string) ([]referenceEntry, error) {
 	var entries []referenceEntry
-	files, _ := v.referenceDiscoverer(root).DiscoverFilesWithRegistry(referenceRegistry())
+	files, err := v.referenceDiscoverer(root).DiscoverFilesWithRegistry(referenceRegistry())
+	if err != nil {
+		return nil, err
+	}
 	for _, file := range files {
 		relPath, contents := file.RelPath, file.Contents
 		if !IsTriggerMap(contents) {
@@ -41,5 +46,5 @@ func (v *CrossFileValidator) readReferenceEntries(root string) []referenceEntry 
 			mappings: ParseTriggerMappings(relPath, contents),
 		})
 	}
-	return entries
+	return entries, nil
 }

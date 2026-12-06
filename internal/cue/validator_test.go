@@ -579,18 +579,28 @@ func TestValidateSkill(t *testing.T) {
 			wantError: false,
 		},
 		{
-			name: "missing required name",
+			name: "missing optional name",
 			data: map[string]any{
 				"description": "Skill without name",
 			},
-			wantError: true,
+			wantError: false,
 		},
 		{
-			name: "missing required description",
+			name: "missing optional description",
 			data: map[string]any{
 				"name": "test-skill",
 			},
-			wantError: true,
+			wantError: false,
+		},
+		{
+			name: "claude boolean variants accepted",
+			data: map[string]any{
+				"name":                     "test-skill",
+				"user-invocable":           "yes",
+				"disable-model-invocation": "off",
+				"background":               1,
+			},
+			wantError: false,
 		},
 		{
 			name: "empty description",

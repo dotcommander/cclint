@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/dotcommander/cclint/internal/cue"
+	"github.com/dotcommander/cclint/internal/surface"
 )
 
 // validateRules validates the rules array in settings.json.
@@ -65,7 +66,7 @@ func validateRules(rules any, filePath string) []cue.ValidationError {
 // validateMatcherToolName validates a toolName pattern from a hook matcher.
 // Patterns look like "Bash(npm*)", "Edit", "mcp__server_tool", etc.
 // Returns errors if the base tool name is unrecognized or the glob portion is invalid.
-func validateMatcherToolName(toolNamePattern string, location string, filePath string) []cue.ValidationError {
+func validateMatcherToolName(toolNamePattern string, location string, filePath string, catalog *surface.Catalog) []cue.ValidationError {
 	var errors []cue.ValidationError
 
 	if toolNamePattern == "" {
@@ -74,7 +75,7 @@ func validateMatcherToolName(toolNamePattern string, location string, filePath s
 
 	// Extract the base tool name
 	baseTool := canonicalToolName(toolNamePattern)
-	if !isKnownTool(baseTool) {
+	if !isKnownTool(baseTool, catalog) {
 		errors = append(errors, cue.ValidationError{
 			File:     filePath,
 			Message:  fmt.Sprintf("%s: unrecognized tool name '%s' in toolName pattern '%s'", location, baseTool, toolNamePattern),

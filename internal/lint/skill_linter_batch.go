@@ -7,7 +7,6 @@ type attachKind int
 
 const (
 	attachAsError attachKind = iota
-	attachAsSuggestion
 )
 
 // skillIssueIndex retains the first result for each file, including results
@@ -72,22 +71,4 @@ func (index *skillIssueIndex) applySkillRefIssues(ctx *LinterContext) {
 	for _, issue := range ctx.CrossValidator.ValidateSkillReferences(ctx.RootPath) {
 		index.attach(issue, true)
 	}
-}
-
-// Keep direct helpers available to package callers and tests; the batch path
-// builds one index and shares it across all four issue sources.
-func applyOrphanedSkills(ctx *LinterContext, summary *LintSummary) {
-	newSkillIssueIndex(summary).applyOrphanedSkills(ctx)
-}
-
-func applyGhostTriggers(ctx *LinterContext, summary *LintSummary) {
-	newSkillIssueIndex(summary).applyGhostTriggers(ctx)
-}
-
-func applyTriggerConflicts(ctx *LinterContext, summary *LintSummary) {
-	newSkillIssueIndex(summary).applyTriggerConflicts(ctx)
-}
-
-func applySkillRefIssues(ctx *LinterContext, summary *LintSummary) {
-	newSkillIssueIndex(summary).applySkillRefIssues(ctx)
 }

@@ -97,11 +97,11 @@ func IsPluginNamespacedRef(ref string) bool {
 	return pluginNamespaceRefPattern.MatchString(ref)
 }
 
-// isPluginAgentRelPath reports whether the relative path points to a plugin-shipped
-// agent file (under plugins/cache/ or .claude/plugins/cache/).
-func isPluginAgentRelPath(relPath string) bool {
+// isPluginRelPath reports whether the relative path points to a plugin-shipped
+// component file (under plugins/cache/ or plugins/marketplaces/).
+func isPluginRelPath(relPath string) bool {
 	normalized := normalizeReferencePath(relPath)
-	return strings.Contains(normalized, "plugins/cache/")
+	return strings.Contains(normalized, "plugins/cache/") || strings.Contains(normalized, "plugins/marketplaces/")
 }
 
 // hasResolvableAgent reports whether an agent reference resolves to something
@@ -120,11 +120,12 @@ func (v *CrossFileValidator) hasResolvableAgent(agentName string) bool {
 }
 
 func (v *CrossFileValidator) hasUserAgentFile(agentName string) bool {
-	if v.userScopeAgentDir == "" {
+	if v.userScopeAgentDir == "" || agentName == "" || agentName == "." || agentName == ".." ||
+		filepath.IsAbs(agentName) || strings.ContainsAny(agentName, "/\\") {
 		return false
 	}
 	info, err := os.Stat(filepath.Join(v.userScopeAgentDir, agentName+".md"))
-	return err == nil && !info.IsDir()
+	return err == nil && info.Mode().IsRegular()
 }
 
 // cleanAgentRef normalizes a Task() regex match group into a bare agent name,
@@ -580,7 +581,11 @@ func (v *CrossFileValidator) collectTriggerMapReferences(referencedSkills map[st
 	if v.rootPath == "" {
 		return
 	}
-	for _, entry := range v.referenceEntries(v.rootPath) {
+	entries, err := v.referenceEntries(v.rootPath)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
 		for _, ref := range entry.refs {
 			if ref.RefType == "skill" {
 				referencedSkills[ref.RefName] = true

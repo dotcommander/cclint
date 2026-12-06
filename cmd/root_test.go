@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/alecthomas/kong"
+	"github.com/dotcommander/cclint/internal/config"
 	"github.com/dotcommander/cclint/internal/discovery"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -352,4 +353,10 @@ func TestGitLintUsesConfiguredRootAndReferenceScope(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(data), "Skill: audit-private-fixture references non-existent skill")
 	require.Equal(t, 1, exitCode)
+}
+
+func TestStartSpinnerStopIdempotent(t *testing.T) {
+	stop := startSpinner(&config.Config{})
+	stop()
+	stop()
 }

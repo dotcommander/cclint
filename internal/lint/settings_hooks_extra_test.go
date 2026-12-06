@@ -47,7 +47,8 @@ func TestValidateHooksValidEvents(t *testing.T) {
 		{"valid Interrupt hook (v2.1.335+)", hook("Interrupt", cmd("echo interrupted")), 0},
 		{"valid agent hook", hook("PreToolUse", map[string]any{"type": "agent"}), 0},
 		{"valid http hook with url", hook("PreToolUse", map[string]any{"type": "http", "url": "https://example.com/hook"}), 0},
-		{"valid mcp_tool hook type accepted (v2.1.118+)", hook("PreToolUse", map[string]any{"type": "mcp_tool"}), 0},
+		{"valid mcp_tool hook type accepted (v2.1.118+)", hook("PreToolUse", map[string]any{"type": "mcp_tool", "server": "my-server", "tool": "my-tool"}), 0},
+		{"mcp_tool hook missing server and tool", hook("PreToolUse", map[string]any{"type": "mcp_tool"}), 2},
 		{"invalid hook type rejected", hook("PreToolUse", map[string]any{"type": "webhook"}), 1},
 		{"http hook missing url", hook("PreToolUse", map[string]any{"type": "http"}), 1},
 		{

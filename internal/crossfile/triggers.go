@@ -278,13 +278,20 @@ func (v *CrossFileValidator) validateTriggerRef(ref TriggerRef) []cue.Validation
 // those tables resolves to a known file. Ghost trigger errors are returned as
 // cue.ValidationError with SeverityError.
 func (v *CrossFileValidator) ValidateTriggerMaps(rootPath string) []cue.ValidationError {
-	// Store rootPath so orphan detection can also scan trigger maps.
-	v.rootPath = rootPath
+	entries, err := v.referenceEntries(rootPath)
+	if err != nil {
+		return []cue.ValidationError{{
+			File:     rootPath,
+			Message:  fmt.Sprintf("Failed to scan reference trigger maps: %v", err),
+			Severity: cue.SeverityWarning,
+			Source:   cue.SourceCClintObserve,
+		}}
+	}
 
 	var errors []cue.ValidationError
 	seen := make(map[string]bool)
 
-	for _, entry := range v.referenceEntries(rootPath) {
+	for _, entry := range entries {
 		for _, ref := range entry.refs {
 			dedupeKey := ref.RefType + ":" + ref.RefName + "@" + ref.File
 			if seen[dedupeKey] {

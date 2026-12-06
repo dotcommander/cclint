@@ -10,8 +10,7 @@ import "strings"
 //   ${CLAUDE_SKILL_DIR} - skill's own directory path (v2.1.69+)
 // ============================================================================
 
-// Known Claude Code tools for validation (#KnownTool is generated from
-// textutil.KnownTools at load time; see schema_loader.go).
+// #KnownTool comes from the shared surface.cue fragment.
 
 // ============================================================================
 // Skill Hook Definitions
@@ -24,25 +23,28 @@ import "strings"
 // Skill Schema
 // ============================================================================
 
+// Claude Code accepts bool, 0/1, or yes/no/on/off strings for skill booleans (v2.1.218+).
+#ClaudeBool: bool | 0 | 1 | =~"(?i)^(yes|no|on|off|1|0)$"
+
 // Skill frontmatter schema
 // Source: https://code.claude.com/docs/en/skills
 // Extended: https://agentskills.io/specification
 #Skill: {
-	// Required fields
+	// Optional in frontmatter (name defaults to directory name; description is recommended)
 	// Name: lowercase, numbers, hyphens only. No leading/trailing/consecutive hyphens.
-	name: string & =~("^[a-z0-9]+(-[a-z0-9]+)*$") & strings.MaxRunes(64)
-	description: string & !="" & strings.MaxRunes(1536)       // non-empty description, max 1536 chars (v2.1.105 raised from 250)
+	name?: string & =~("^[a-z0-9]+(-[a-z0-9]+)*$") & strings.MaxRunes(64)
+	description?: string & !="" & strings.MaxRunes(1536)      // non-empty description, max 1536 chars (v2.1.105 raised from 250)
 
 	// Optional Claude Code fields
 	"argument-hint"?: string                                  // hint shown during autocomplete (e.g., "[issue-number]")
-	"disable-model-invocation"?: bool                         // prevent Claude from auto-loading this skill
-	"user-invocable"?: bool                                   // show in slash command menu (default true)
+	"disable-model-invocation"?: #ClaudeBool                  // prevent Claude from auto-loading this skill
+	"user-invocable"?: #ClaudeBool                            // show in slash command menu (default true)
 	"allowed-tools"?: "*" | string | [...#KnownTool | =~"^mcp__" | =~"^[A-Za-z]+\\(.*\\)$"]          // skills use 'allowed-tools:', NOT 'tools:'
 	"disallowed-tools"?: "*" | string | [...#KnownTool | =~"^mcp__" | =~"^[A-Za-z]+\\(.*\\)$"]       // remove tools from model while skill is active (v2.1.152+)
 	model?: #Model                                            // model to use when skill is active
 	effort?: string                                           // reasoning effort level (v2.1.80+)
 	context?: "fork"                                          // run skill in forked sub-agent context
-	background?: bool                                          // run forked skill in the background (v2.1.218+)
+	background?: #ClaudeBool                                  // run forked skill in the background (v2.1.218+)
 	agent?: string                                            // agent type for execution
 	hooks?: #SkillHooks                                       // skill-level hooks (PreToolUse, PostToolUse, Stop)
 

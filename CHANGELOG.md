@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.66.0 (2026-12-06)
+
+### Added
+
+- Track Claude Code through v2.1.337, including the `PreSkillShellCommand` and `Interrupt` hook events. Use one catalog for hook and tool validation in Go and CUE.
+
+### Fixed
+
+- Align hook matcher, prompt hook, and `mcp_tool` diagnostics with the supported event and handler fields.
+- Apply discovery policy consistently to explicit directories and cross-file reference checks. Honor symlink settings without following directory cycles.
+- Keep Git selection timeouts bounded and make formatted file and report replacement safer.
+- Improve lint diagnostics for rules, skill references, plugin authors, and non-terminal report output.
+
 ## v0.65.2 (2026-12-04)
 
 ### Fixed

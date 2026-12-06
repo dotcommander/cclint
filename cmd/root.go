@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/dotcommander/cclint/internal/config"
@@ -54,8 +55,10 @@ func startSpinner(cfg *config.Config) func() {
 
 	frames := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 	done := make(chan struct{})
+	finished := make(chan struct{})
 
 	go func() {
+		defer close(finished)
 		start := time.Now()
 		tick := time.NewTicker(100 * time.Millisecond)
 		defer tick.Stop()
@@ -73,10 +76,14 @@ func startSpinner(cfg *config.Config) func() {
 		}
 	}()
 
+	var once sync.Once
 	return func() {
-		close(done)
-		// Clear the spinner line completely
-		fmt.Fprintf(os.Stderr, "\r%-20s\r", "")
+		once.Do(func() {
+			close(done)
+			<-finished
+			// Clear the spinner line completely
+			fmt.Fprintf(os.Stderr, "\r%-20s\r", "")
+		})
 	}
 }
 

@@ -8,13 +8,11 @@ import (
 )
 
 func getUntrackedFiles(rootPath string) ([]string, error) {
-	cmd, cancel := gitCommand(rootPath, "ls-files", "--others", "--exclude-standard", "-z")
-	defer cancel()
-	output, err := cmd.CombinedOutput()
+	stdout, stderr, ctxErr, err := runGitOutput(rootPath, "ls-files", "--others", "--exclude-standard", "-z")
 	if err != nil {
-		return nil, gitTimeoutError("ls-files --others", err, output)
+		return nil, gitTimeoutError("ls-files --others", ctxErr, err, stderr)
 	}
-	return parseUntrackedPaths(output, rootPath)
+	return parseUntrackedPaths(stdout, rootPath)
 }
 
 // ls-files -z emits bare paths, not the status/path pairs used by git diff.

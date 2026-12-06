@@ -131,12 +131,6 @@ func CheckCombinedMemorySize(rootPath string, files []discovery.File) []cue.Vali
 		}
 	}
 
-	// Also check for CLAUDE.local.md which might not be in discovery
-	localMdPath := filepath.Join(rootPath, "CLAUDE.local.md")
-	if info, err := os.Stat(localMdPath); err == nil {
-		alwaysLoadedSize += info.Size()
-	}
-
 	// Check threshold (20KB) - only for always-loaded content
 	thresholdBytes := int64(CombinedMemorySizeWarningKB * 1024)
 	if alwaysLoadedSize > thresholdBytes {

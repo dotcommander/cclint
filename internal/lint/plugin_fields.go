@@ -1,6 +1,7 @@
 package lint
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
@@ -174,9 +175,16 @@ func validatePluginAuthor(data map[string]any, filePath, contents string) []cue.
 
 // FindJSONFieldLine finds the line number of a JSON field
 func FindJSONFieldLine(content string, fieldName string) int {
+	quoted, err := json.Marshal(fieldName)
+	if err != nil {
+		return 0
+	}
 	lines := strings.Split(content, "\n")
-	pattern := fmt.Sprintf(`"%s"\s*:`, fieldName)
-	re := regexp.MustCompile(pattern)
+	pattern := fmt.Sprintf(`%s\s*:`, regexp.QuoteMeta(string(quoted)))
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return 0
+	}
 	for i, line := range lines {
 		if re.MatchString(line) {
 			return i + 1

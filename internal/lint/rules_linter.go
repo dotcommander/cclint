@@ -20,6 +20,7 @@ func LintRules(rootPath string, quiet bool, verbose bool, noCycleCheck bool, exc
 
 // RuleLinter implements ComponentLinter for .claude/rules/*.md files.
 type RuleLinter struct {
+	RootPath string
 }
 
 // Compile-time interface compliance checks
@@ -31,8 +32,19 @@ var (
 )
 
 // NewRuleLinter creates a new RuleLinter.
-func NewRuleLinter() *RuleLinter {
-	return &RuleLinter{}
+func NewRuleLinter(root ...string) *RuleLinter {
+	l := &RuleLinter{}
+	if len(root) > 0 {
+		l.RootPath = root[0]
+	}
+	return l
+}
+
+func (l *RuleLinter) resolveFSPath(filePath string) string {
+	if l.RootPath != "" && !filepath.IsAbs(filePath) {
+		return filepath.Join(l.RootPath, filePath)
+	}
+	return filePath
 }
 
 func (l *RuleLinter) Type() string {
@@ -68,24 +80,24 @@ func (l *RuleLinter) PreValidate(filePath, contents string) []cue.ValidationErro
 	}
 
 	// Check for symlink and validate target exists
-	errors = append(errors, validateSymlinkTarget(filePath)...)
+	errors = append(errors, validateSymlinkTarget(l.resolveFSPath(filePath), filePath)...)
 
 	return errors
 }
 
 // validateSymlinkTarget checks if a file is a symlink and validates its target exists.
-func validateSymlinkTarget(filePath string) []cue.ValidationError {
-	info, err := os.Lstat(filePath)
+func validateSymlinkTarget(fsPath, displayPath string) []cue.ValidationError {
+	info, err := os.Lstat(fsPath)
 	if err != nil {
 		return nil
 	}
 	if info.Mode()&os.ModeSymlink == 0 {
 		return nil
 	}
-	target, err := filepath.EvalSymlinks(filePath)
+	target, err := filepath.EvalSymlinks(fsPath)
 	if err != nil {
 		return []cue.ValidationError{{
-			File:     filePath,
+			File:     displayPath,
 			Message:  fmt.Sprintf("Symlink target does not exist or is inaccessible: %v", err),
 			Severity: cue.SeverityWarning,
 			Source:   cue.SourceCClintObserve,
@@ -93,7 +105,7 @@ func validateSymlinkTarget(filePath string) []cue.ValidationError {
 	}
 	if _, err := os.Stat(target); err != nil {
 		return []cue.ValidationError{{
-			File:     filePath,
+			File:     displayPath,
 			Message:  fmt.Sprintf("Symlink target not found: %s", target),
 			Severity: cue.SeverityWarning,
 			Source:   cue.SourceCClintObserve,
@@ -136,7 +148,7 @@ func (l *RuleLinter) ValidateBestPractices(filePath, contents string, data map[s
 	var suggestions []cue.ValidationError
 
 	// Check for @imports and validate they exist
-	importErrors := validateImports(contents, filePath)
+	importErrors := validateImportsAt(contents, l.resolveFSPath(filePath), filePath)
 	suggestions = append(suggestions, importErrors...)
 
 	return suggestions
@@ -269,6 +281,10 @@ func validateBalancedBraces(pattern string) error {
 
 // validateImports checks @import references in content
 func validateImports(contents, filePath string) []cue.ValidationError {
+	return validateImportsAt(contents, filePath, filePath)
+}
+
+func validateImportsAt(contents, fsPath, displayPath string) []cue.ValidationError {
 	var errors []cue.ValidationError
 
 	// Pattern to match @imports (not in code blocks)
@@ -296,10 +312,10 @@ func validateImports(contents, filePath string) []cue.ValidationError {
 			if len(match) < 2 {
 				continue
 			}
-			resolved := resolveRuleImportPath(match[1], filePath)
+			resolved := resolveRuleImportPath(match[1], fsPath)
 			if _, err := os.Stat(resolved); os.IsNotExist(err) {
 				errors = append(errors, cue.ValidationError{
-					File:     filePath,
+					File:     displayPath,
 					Message:  fmt.Sprintf("Import target does not exist: @%s", match[1]),
 					Severity: cue.SeverityWarning,
 					Source:   cue.SourceCClintObserve,
@@ -360,7 +376,11 @@ func (l *RuleLinter) PostProcessBatch(ctx *LinterContext, summary *LintSummary) 
 			if !filepath.IsAbs(absResult) {
 				absResult = filepath.Join(ctx.RootPath, absResult)
 			}
+			if resolved, err := filepath.Abs(absResult); err == nil {
+				absResult = resolved
+			}
 			if absResult == cycleErr.File {
+				cycleErr.File = result.File
 				summary.Results[i].Errors = append(summary.Results[i].Errors, cycleErr)
 				summary.TotalErrors++
 				if summary.Results[i].Success {

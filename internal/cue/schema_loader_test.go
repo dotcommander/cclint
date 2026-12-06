@@ -9,6 +9,7 @@ import (
 	"testing/fstest"
 
 	"cuelang.org/go/cue"
+	"github.com/dotcommander/cclint/internal/surface"
 )
 
 // deniedSchemaFS changes only one fixture's read behavior, never the embed.
@@ -47,7 +48,7 @@ func TestSchemaLoaderPublishesAllRootsOnly(t *testing.T) {
 	fixture := schemaLoaderFixture(t)
 	fixture["schemas/custom.cue"] = &fstest.MapFile{Data: []byte("package schemas\n#Custom: string\n")}
 	v := NewValidator()
-	if err := v.loadSchemas(fixture); err != nil {
+	if err := v.loadSchemas(fixture, surface.Source()); err != nil {
 		t.Fatal(err)
 	}
 	if len(v.schemas) != len(fixture)-1 {
@@ -62,7 +63,7 @@ func TestSchemaLoaderPublishesAllRootsOnly(t *testing.T) {
 		t.Error("shared definitions were published as a root")
 	}
 	delete(fixture, "schemas/custom.cue")
-	if err := v.loadSchemas(fixture); err != nil {
+	if err := v.loadSchemas(fixture, surface.Source()); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := v.schemas["custom"]; ok {
@@ -106,7 +107,7 @@ func TestSchemaLoaderFailuresPreservePublishedMap(t *testing.T) {
 					if tc.broken != "" {
 						fixture[tc.broken] = &fstest.MapFile{Data: []byte("package schemas\nbroken: [")}
 					}
-					err := v.loadSchemas(deniedSchemaFS{FS: fixture, denied: tc.denied})
+					err := v.loadSchemas(deniedSchemaFS{FS: fixture, denied: tc.denied}, surface.Source())
 					if err == nil {
 						t.Fatal("load succeeded despite failed input")
 					}
@@ -140,7 +141,7 @@ func TestSchemaLoaderEmptyRootsPreservePublishedMap(t *testing.T) {
 			delete(fixture, name)
 		}
 	}
-	err := v.loadSchemas(fixture)
+	err := v.loadSchemas(fixture, surface.Source())
 	if err == nil || !strings.Contains(err.Error(), "no CUE schemas loaded") {
 		t.Fatalf("empty roots error = %v", err)
 	}

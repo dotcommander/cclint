@@ -2,7 +2,6 @@ package output
 
 import (
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -167,7 +166,7 @@ func (f *MarkdownFormatter) writeConclusion(builder *strings.Builder, summary *l
 
 func (f *MarkdownFormatter) writeOutput(content string) error {
 	if f.outputFile != "" {
-		if err := os.WriteFile(f.outputFile, []byte(content), 0600); err != nil {
+		if err := writeReport(f.outputFile, []byte(content)); err != nil {
 			return fmt.Errorf("error writing to file %s: %w", f.outputFile, err)
 		}
 		return nil

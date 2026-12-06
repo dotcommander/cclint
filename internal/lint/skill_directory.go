@@ -1,13 +1,16 @@
 package lint
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 
 	"github.com/dotcommander/cclint/internal/cue"
+	"github.com/dotcommander/cclint/internal/discovery"
 )
 
 // ValidateSkillDirectory checks the skill's directory structure per agentskills.io spec.
@@ -32,6 +35,13 @@ func ValidateSkillDirectory(skillPath, contents string) []cue.ValidationError {
 	return issues
 }
 
+var skillScriptExts = map[string]bool{
+	".sh": true, ".bash": true, ".zsh": true,
+	".py": true, ".python": true,
+	".js": true, ".ts": true, ".mjs": true,
+	".rb": true, ".pl": true, ".php": true,
+}
+
 // validateScriptsDirectory checks scripts for shebangs and basic structure.
 func validateScriptsDirectory(scriptsDir, skillPath string) []cue.ValidationError {
 	var issues []cue.ValidationError
@@ -42,45 +52,33 @@ func validateScriptsDirectory(scriptsDir, skillPath string) []cue.ValidationErro
 	}
 
 	for _, entry := range entries {
-		if entry.IsDir() {
+		if entry.IsDir() || !entry.Type().IsRegular() {
+			continue
+		}
+
+		ext := strings.ToLower(filepath.Ext(entry.Name()))
+		if !skillScriptExts[ext] && ext != "" {
 			continue
 		}
 
 		scriptPath := filepath.Join(scriptsDir, entry.Name())
 		relPath := filepath.Join("scripts", entry.Name())
 
-		// Check for shebang in script files
-		content, err := os.ReadFile(scriptPath)
-		if err != nil {
-			continue
-		}
-
-		// Skip non-script files (images, data files, etc.)
-		ext := strings.ToLower(filepath.Ext(entry.Name()))
-		scriptExts := map[string]bool{
-			".sh": true, ".bash": true, ".zsh": true,
-			".py": true, ".python": true,
-			".js": true, ".ts": true, ".mjs": true,
-			".rb": true, ".pl": true, ".php": true,
-		}
-
-		// If it's a known script extension or has no extension, check for shebang
-		if scriptExts[ext] || ext == "" {
-			if len(content) > 0 && !strings.HasPrefix(string(content), "#!") {
-				issues = append(issues, cue.ValidationError{
-					File:     scriptPath,
-					Message:  fmt.Sprintf("Script '%s' missing shebang (e.g., #!/usr/bin/env python3)", relPath),
-					Severity: cue.SeveritySuggestion,
-					Source:   cue.SourceAgentSkillsIO,
-				})
-			}
+		// Read only the first 2 bytes to check for a shebang without loading large files.
+		if header, ok := readScriptPrefix(scriptPath); ok && len(header) > 0 && !bytes.HasPrefix(header, []byte("#!")) {
+			issues = append(issues, cue.ValidationError{
+				File:     scriptPath,
+				Message:  fmt.Sprintf("Script '%s' missing shebang (e.g., #!/usr/bin/env python3)", relPath),
+				Severity: cue.SeveritySuggestion,
+				Source:   cue.SourceAgentSkillsIO,
+			})
 		}
 
 		// Check for executable permission on Unix-like systems
 		info, err := entry.Info()
 		if err == nil {
 			mode := info.Mode()
-			if mode&0111 == 0 && scriptExts[ext] {
+			if mode&0111 == 0 && skillScriptExts[ext] {
 				issues = append(issues, cue.ValidationError{
 					File:     scriptPath,
 					Message:  fmt.Sprintf("Script '%s' is not executable (chmod +x)", relPath),
@@ -92,6 +90,24 @@ func validateScriptsDirectory(scriptsDir, skillPath string) []cue.ValidationErro
 	}
 
 	return issues
+}
+
+func readScriptPrefix(scriptPath string) ([]byte, bool) {
+	f, err := os.Open(scriptPath)
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, false
+	}
+	var buf [2]byte
+	n, err := io.ReadFull(f, buf[:])
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return nil, false
+	}
+	return buf[:n], true
 }
 
 // validateRelativePaths checks for absolute paths in markdown links.
@@ -192,14 +208,25 @@ func checkNestedReferences(linkPath, skillDir, skillPath string, linkPattern *re
 		return issues
 	}
 
-	// Resolve the full path
-	fullPath := filepath.Join(skillDir, linkPath)
-	if _, err := os.Stat(fullPath); err != nil {
+	// Reject links that escape skillDir lexically or via symlinks.
+	if filepath.IsAbs(linkPath) {
 		return issues
 	}
+	cleanLink := filepath.Clean(filepath.FromSlash(linkPath))
+	if !filepath.IsLocal(cleanLink) {
+		return issues
+	}
+	current := skillDir
+	for _, part := range strings.Split(cleanLink, string(filepath.Separator)) {
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if err != nil || info.Mode()&os.ModeSymlink != 0 {
+			return issues
+		}
+	}
 
-	// Read the referenced file
-	refContent, err := os.ReadFile(fullPath)
+	fullPath := filepath.Join(skillDir, cleanLink)
+	refContent, _, err := discovery.ReadRegularFileBounded(fullPath, discovery.MaxComponentFileBytes)
 	if err != nil {
 		return issues
 	}

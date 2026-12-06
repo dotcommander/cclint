@@ -201,6 +201,21 @@ func TestCheckCombinedMemorySize(t *testing.T) {
 	}
 }
 
+func TestCheckCombinedMemorySizeDoesNotDoubleCountClaudeLocal(t *testing.T) {
+	t.Parallel()
+	tmpDir := t.TempDir()
+	localContent := string(make([]byte, 11*1024))
+	if err := os.WriteFile(filepath.Join(tmpDir, "CLAUDE.local.md"), []byte(localContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files := []discovery.File{
+		{Type: discovery.FileTypeContext, RelPath: "CLAUDE.local.md", Contents: localContent},
+	}
+	if warnings := CheckCombinedMemorySize(tmpDir, files); len(warnings) != 0 {
+		t.Fatalf("expected 11KB CLAUDE.local.md not to be double-counted over 20KB, got %v", warnings)
+	}
+}
+
 func TestRuleHasPathsConstraint(t *testing.T) {
 	tests := []struct {
 		name     string

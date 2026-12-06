@@ -185,8 +185,12 @@ func (f *ConsoleFormatter) printImprovements(result *lint.LintResult) {
 		return
 	}
 
-	impStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("14")) // cyan
-	ptsStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("10")) // green
+	impStyle := lipgloss.NewStyle()
+	ptsStyle := lipgloss.NewStyle()
+	if f.colorize {
+		impStyle = impStyle.Foreground(lipgloss.Color("14")) // cyan
+		ptsStyle = ptsStyle.Foreground(lipgloss.Color("10")) // green
+	}
 
 	fmt.Fprintf(f.outputWriter(), "    %s\n", impStyle.Render("Improvements:"))
 	for _, imp := range result.Improvements {

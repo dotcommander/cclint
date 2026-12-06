@@ -548,3 +548,43 @@ func TestRuleLinterValidateBestPractices(t *testing.T) {
 		})
 	}
 }
+
+func TestRuleLinterRelativeRootImportsAndCycles(t *testing.T) {
+	base := t.TempDir()
+	rulesDir := filepath.Join(base, ".claude", "rules")
+	if err := os.MkdirAll(rulesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rulesDir, "a.md"), []byte("# A\n@./b.md\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rulesDir, "b.md"), []byte("# B\n@./a.md\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	otherCwd := t.TempDir()
+	t.Chdir(otherCwd)
+	relRoot, err := filepath.Rel(otherCwd, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, err := NewLinterContextWithOptions(relRoot, LinterOptions{Quiet: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary := lintBatch(ctx, NewRuleLinter(ctx.RootPath))
+	if summary.TotalWarnings != 0 {
+		t.Fatalf("expected valid @./ imports under non-CWD root, got warnings: %+v", summary.Results)
+	}
+	if summary.TotalErrors == 0 {
+		t.Fatal("expected import cycle error under relative --root")
+	}
+	for _, r := range summary.Results {
+		for _, e := range r.Errors {
+			if filepath.IsAbs(e.File) {
+				t.Fatalf("expected relative ValidationError.File, got %q", e.File)
+			}
+		}
+	}
+}

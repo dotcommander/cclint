@@ -16,7 +16,7 @@ Heuristic checks for tool-name mistakes and potential sensitive data exposure. A
 Validates that tool names in `allowed-tools` and `tools` frontmatter fields are recognized Claude Code tools. Prevents typos and ensures proper tool restrictions.
 
 **Pass Criteria:**
-- Tool names must match the shared `textutil.KnownTools` inventory (including newly supported tools), supported scoped forms, or `*`; consult `internal/textutil/lineutil.go` for the current set
+- Tool names must match a regular entry in `#ToolCatalog`, a scoped form of a regular tool, or `*`. [Tool catalog](../../internal/surface/surface.cue)
 - Patterns like `Task(specialist-name)` and `Bash(npm:*)` are validated by base tool name
 - Empty or whitespace-only tool names are ignored
 

@@ -80,3 +80,34 @@ func TestDirectorySelectionPreservesNonDirectoryInputs(t *testing.T) {
 		}
 	}
 }
+
+func TestLintFilesHonorsExcludeAndSymlinkPolicyInDirectories(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	agentsDir := filepath.Join(root, ".claude", "agents")
+	if err := os.MkdirAll(agentsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	validContent := "---\nname: helper\ndescription: Review source files.\nmodel: sonnet\n---\n\n## Foundation\nRead source.\n\n## Workflow\n1. Explain findings.\n"
+	if err := os.WriteFile(filepath.Join(agentsDir, "keep.md"), []byte(validContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentsDir, "skip.md"), []byte(validContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(agentsDir, "keep.md"), filepath.Join(agentsDir, "link.md")); err != nil {
+		t.Fatal(err)
+	}
+
+	summary, err := LintFilesWithOptions([]string{agentsDir}, root, "", LinterOptions{
+		Quiet:          true,
+		Exclude:        []string{".claude/agents/skip.md"},
+		FollowSymlinks: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.TotalFiles != 1 || filepath.Base(summary.Results[0].File) != "keep.md" {
+		t.Fatalf("expected only keep.md to be linted, got %+v", summary.Results)
+	}
+}

@@ -61,6 +61,7 @@ func runOrchestratedLint(cfg *config.Config, opts executionOptions, linters []li
 	}
 
 	stop := startSpinner(cfg)
+	defer stop()
 	result, err := orchestrator.Run()
 	stop()
 	if err != nil {

@@ -6,8 +6,7 @@ import "strings"
 // Command Schema
 // ============================================================================
 
-// Known Claude Code tools for validation (#KnownTool is generated from
-// textutil.KnownTools at load time; see schema_loader.go).
+// #KnownTool comes from the shared surface.cue fragment.
 
 // ============================================================================
 // Command Hook Definitions

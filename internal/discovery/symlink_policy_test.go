@@ -69,4 +69,43 @@ func TestDiscoverySymlinkPolicy(t *testing.T) {
 	if _, err := NewFileDiscovery(brokenRoot, true).DiscoverFiles(); err == nil {
 		t.Fatal("broken root must fail")
 	}
+
+	// Symlink loop must not hang when followSymlinks=true.
+	if err := os.Symlink(".", filepath.Join(root, "agents", "loop")); err != nil {
+		t.Fatal(err)
+	}
+	loopFiles, err := NewFileDiscovery(root, true).findFilesByPattern([]string{"agents/**/*.md"}, FileTypeAgent)
+	if err != nil || len(loopFiles) != 2 {
+		t.Fatalf("symlink loop handling: files=%v err=%v", loopFiles, err)
+	}
+
+	// Canonical target exclusion must block in-root symlinks pointing to excluded targets.
+	excludedTargetFiles, err := NewFileDiscovery(root, true).WithExclude([]string{"targets/**"}).findFilesByPattern([]string{"agents/**/*.md"}, FileTypeAgent)
+	if err != nil || len(excludedTargetFiles) != 0 {
+		t.Fatalf("canonical exclusion bypass: files=%v err=%v", excludedTargetFiles, err)
+	}
+
+	// AllowsPath(".") must accept a symlinked root even when followSymlinks=false.
+	if !NewFileDiscovery(linkedRoot, false).AllowsPath(".") {
+		t.Fatal("AllowsPath(\".\") rejected symlinked root")
+	}
+
+	// DetectFileType must accept ..dir/SKILL.md inside root and leaf symlinks under a symlinked root.
+	if ft, err := DetectFileType(filepath.Join(root, "..dir", "SKILL.md"), root); err != nil || ft != FileTypeSkill {
+		t.Fatalf("DetectFileType(..dir/SKILL.md) = (%v, %v), want (skill, nil)", ft, err)
+	}
+	realInAgents := filepath.Join(root, "agents", "real-in-agents.md")
+	if err := os.WriteFile(realInAgents, []byte("content"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realInAgents, filepath.Join(root, "agents", "in-agents-link.md")); err != nil {
+		t.Fatal(err)
+	}
+	resolvedLeaf, err := ValidateFilePath(filepath.Join(linkedRoot, "agents", "in-agents-link.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ft, err := DetectFileType(resolvedLeaf, linkedRoot); err != nil || ft != FileTypeAgent {
+		t.Fatalf("DetectFileType(resolvedLeaf, linkedRoot) = (%v, %v), want (agent, nil)", ft, err)
+	}
 }

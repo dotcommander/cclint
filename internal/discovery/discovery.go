@@ -40,7 +40,6 @@ type TypePattern struct {
 type FileTypeEntry struct {
 	Type                  FileType
 	Patterns              []string
-	DetectPatterns        []string
 	FallbackBasenames     []string
 	FallbackPathSubstring string
 }
@@ -165,18 +164,11 @@ var typePatterns = buildTypePatterns(DefaultFileTypes)
 func buildTypePatterns(entries []FileTypeEntry) []TypePattern {
 	patterns := make([]TypePattern, 0)
 	for _, entry := range entries {
-		for _, pattern := range entry.detectPatterns() {
+		for _, pattern := range entry.Patterns {
 			patterns = append(patterns, TypePattern{Pattern: pattern, FileType: entry.Type})
 		}
 	}
 	return patterns
-}
-
-func (e FileTypeEntry) detectPatterns() []string {
-	if len(e.DetectPatterns) > 0 {
-		return e.DetectPatterns
-	}
-	return e.Patterns
 }
 
 // DetectFileType determines the component type from a file path using glob pattern matching.
@@ -211,10 +203,23 @@ func DetectFileType(absPath, rootPath string) (FileType, error) {
 	// Normalize to forward slashes for cross-platform pattern matching
 	relPath = filepath.ToSlash(relPath)
 
-	// Reject paths that escape the root (start with ..)
-	if strings.HasPrefix(relPath, "..") {
+	// Reject paths that escape the root; retry against canonical root when a
+	// symlinked root and canonicalized leaf path diverge lexically.
+	if relPath == ".." || strings.HasPrefix(relPath, "../") {
+		canonicalRoot, rootErr := filepath.EvalSymlinks(rootPath)
+		canonicalAbs, absErr := filepath.EvalSymlinks(absPath)
+		if rootErr == nil && absErr == nil {
+			if cRel, cErr := filepath.Rel(canonicalRoot, canonicalAbs); cErr == nil {
+				cRel = filepath.ToSlash(cRel)
+				if cRel != ".." && !strings.HasPrefix(cRel, "../") {
+					relPath = cRel
+					goto resolved
+				}
+			}
+		}
 		return FileTypeUnknown, fmt.Errorf("file is outside project root: %s", absPath)
 	}
+resolved:
 
 	fileType, err := detectFileTypeFromRelativePath(relPath)
 	if err != nil {
@@ -531,15 +536,17 @@ func (fd *FileDiscovery) allowedPath(fullPath string) bool {
 	if err != nil || outsideRoot(rel) {
 		return false
 	}
-	current := root
-	for _, part := range strings.Split(rel, string(filepath.Separator)) {
-		current = filepath.Join(current, part)
-		info, err := os.Lstat(current)
-		if err != nil {
-			return false
-		}
-		if info.Mode()&os.ModeSymlink != 0 && !fd.followSymlinks {
-			return false
+	if rel != "." {
+		current := root
+		for _, part := range strings.Split(rel, string(filepath.Separator)) {
+			current = filepath.Join(current, part)
+			info, err := os.Lstat(current)
+			if err != nil {
+				return false
+			}
+			if info.Mode()&os.ModeSymlink != 0 && !fd.followSymlinks {
+				return false
+			}
 		}
 	}
 	canonicalRoot, err := filepath.EvalSymlinks(root)
@@ -551,7 +558,7 @@ func (fd *FileDiscovery) allowedPath(fullPath string) bool {
 		return false
 	}
 	canonicalRel, err := filepath.Rel(canonicalRoot, canonicalPath)
-	return err == nil && !outsideRoot(canonicalRel)
+	return err == nil && !outsideRoot(canonicalRel) && !IsExcluded(filepath.ToSlash(canonicalRel), fd.exclude)
 }
 
 func outsideRoot(rel string) bool {

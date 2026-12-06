@@ -38,7 +38,7 @@ func TestGitTimeoutError_DeadlineExceeded(t *testing.T) {
 	SetGitTimeout(7 * time.Millisecond)
 
 	wrapped := fmt.Errorf("exec failed: %w", context.DeadlineExceeded)
-	err := gitTimeoutError("diff", wrapped, nil)
+	err := gitTimeoutError("diff", nil, wrapped, nil)
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -48,13 +48,20 @@ func TestGitTimeoutError_DeadlineExceeded(t *testing.T) {
 	if !strings.Contains(err.Error(), "7ms") {
 		t.Fatalf("expected configured timeout in error, got: %v", err)
 	}
+
+	// Running-process timeout: ctx.Err() is DeadlineExceeded while cmd.Run returns ExitError ("signal: killed").
+	killed := errors.New("signal: killed")
+	err = gitTimeoutError("rev-parse HEAD", context.DeadlineExceeded, killed, nil)
+	if err == nil || !strings.Contains(err.Error(), "timed out after 7ms") {
+		t.Fatalf("expected running-process timeout error, got: %v", err)
+	}
 }
 
 // TestGitTimeoutError_OtherError preserves original error context (output,
 // wrapped error) when the failure was not a deadline cancellation.
 func TestGitTimeoutError_OtherError(t *testing.T) {
 	base := errors.New("exit 1")
-	err := gitTimeoutError("diff", base, []byte("fatal: not a git repo"))
+	err := gitTimeoutError("diff", nil, base, []byte("fatal: not a git repo"))
 	if !errors.Is(err, base) {
 		t.Fatalf("expected wrapped error to contain base, got: %v", err)
 	}
@@ -74,7 +81,7 @@ func TestGitCommand_DeadlineApplied(t *testing.T) {
 	t.Cleanup(func() { SetGitTimeout(original) })
 	SetGitTimeout(1 * time.Nanosecond)
 
-	cmd, cancel := gitCommand(t.TempDir(), "status")
+	ctx, cmd, cancel := gitCommand(t.TempDir(), "status")
 	defer cancel()
 	err := cmd.Run()
 	if err == nil {
@@ -82,7 +89,7 @@ func TestGitCommand_DeadlineApplied(t *testing.T) {
 	}
 	// Either Run returns context.DeadlineExceeded directly or the underlying
 	// process is killed by the context; ctx.Err() must reflect the cancellation.
-	if ctxErr := cmd.Cancel; ctxErr == nil {
+	if ctx.Err() == nil && cmd.Cancel == nil {
 		t.Fatalf("gitCommand did not attach a cancellable context")
 	}
 }

@@ -70,7 +70,8 @@ cmd/                    # Kong CLI (root lint with positional type filters, fmt,
 internal/
 ├── discovery/          # File discovery using doublestar glob patterns
 ├── types/              # Shared types: ValidationError, constants
-├── textutil/           # Shared text utilities: KnownTools, frontmatter parser
+├── textutil/           # Shared text utilities and frontmatter parser
+├── surface/            # Embedded CUE event and tool catalog, read-only Go lookups
 ├── cue/
 │   ├── validator.go    # CUE-based schema validation
 │   └── schemas/        # Embedded CUE schemas (agent, command, settings, claude_md)
@@ -189,11 +190,11 @@ Supports `.cclintrc.json`, `.cclintrc.yaml`, `.cclintrc.yml` in project root. En
 - Rules documentation is canonicalized under `docs/rules/*.md`; do not recreate `docs/RULES.md`.
 - `docs/` is instruction-only: historical snapshots and docs test specs were removed (`docs/ANTHROPIC_REQUIREMENTS.md`, `docs/tests/*.md`) and should stay outside `docs/`.
 
-The full lint-surface ledger — Validation Surface (hook events, KnownTools,
+The full lint-surface ledger — Validation Surface (hook events, known tools,
 CUE schema fields, hook handler fields, valid enums, the "Intentionally Not
 Modeled" guardrail) and the version-sweep history — lives in
 `.claude/rules/lint-surface.md`, a paths-conditional rule (loads only when
-working under `cmd/**`, `internal/{cue,discovery,lint,textutil}/**`,
+working under `cmd/**`, `internal/{cue,discovery,lint,surface,textutil}/**`,
 `docs/{reference,rules}/**`, `skills/updater/**`, or this file), so it stays
 out of always-loaded memory. `/updater` Phase 6 edits that file; only the
 keyed table below remains here.
@@ -205,7 +206,7 @@ keyed table below remains here.
 | valid_agent_colors | red, blue, green, yellow, purple, orange, pink, cyan, gray, magenta, white (11 total) |
 | command_allowed_tools | Task, Agent, Skill, AskUserQuestion (delegation tools) — other tools are warnings |
 | body_tool_mismatch_threshold | 8+ declared tools = general-purpose agent, check suppressed |
-| knowntools_location | `internal/textutil/lineutil.go` exported `KnownTools` var (shared by tool validation and body scanning) |
+| knowntools_location | `internal/surface/surface.cue` (`#ToolCatalog` defines named tools, `#HookEvents` defines hook capabilities) |
 | stale_binary_trap | Always `go build -o cclint .` before running `./cclint` — stale binary causes phantom results |
 | golangci_lint_version | v2 config format required (`version: "2"` in `.golangci.yml`) |
 | updater_changelog_fetch | `gh api -H "Accept: application/vnd.github.raw" repos/anthropics/claude-code/contents/CHANGELOG.md` is primary for `/updater` (plain `--jq '.content'` returns an empty body above 1 MB, which CHANGELOG.md crossed 2026-10-23); WebFetch on raw.githubusercontent.com is fallback (`aic claude` returns only the newest entry — never use it for gaps) |

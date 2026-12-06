@@ -2,7 +2,6 @@ package lint
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 
 	"github.com/dotcommander/cclint/internal/cue"
@@ -79,8 +78,8 @@ func newSingleFileLinterContext(req SingleFileRequest) (*SingleFileLinterContext
 		}
 	}
 
-	// Read file contents
-	contents, err := os.ReadFile(absPath)
+	// Read file contents (bounded regular file)
+	contents, info, err := discovery.ReadRegularFileBounded(absPath, discovery.MaxComponentFileBytes)
 	if err != nil {
 		return nil, fmt.Errorf("cannot read file %s: %w", absPath, err)
 	}
@@ -91,12 +90,6 @@ func newSingleFileLinterContext(req SingleFileRequest) (*SingleFileLinterContext
 		relPath = filepath.Base(absPath)
 	}
 	relPath = filepath.ToSlash(relPath) // Normalize for display
-
-	// Get file info for size
-	info, err := os.Stat(absPath)
-	if err != nil {
-		return nil, fmt.Errorf("cannot stat file %s: %w", absPath, err)
-	}
 
 	file := discovery.File{
 		Path:     absPath,

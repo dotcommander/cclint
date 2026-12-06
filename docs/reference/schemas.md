@@ -58,15 +58,7 @@ internal/cue/schemas/
 
 ### Known Tools
 
-```
-Read, Write, Edit, MultiEdit, Glob, Grep, LS, Bash, Task, Agent,
-NotebookEdit, WebFetch, WebSearch, TodoWrite, AskUserQuestion, TaskCreate,
-TaskUpdate, TaskList, TaskGet, TaskStop, KillBash, KillShell, Skill, LSP,
-DBClient, SendMessage, Monitor, RemoteTrigger, Workflow, EnterPlanMode,
-ExitPlanMode, EnterWorktree, ExitWorktree, CronCreate, CronDelete, CronList,
-ScheduleWakeup, PushNotification, REPL, EndConversation, SendFeedback,
-JavaScript, ToolSearch, SendUserMessage
-```
+Agent, command, and skill tool arrays accept the named tools in `#ToolCatalog`, including entries marked `schemaOnly`. Go frontmatter checks, permissions, and hook matchers recognize the regular entries. A scalar `"*"` grants access to all tools. [Tool catalog](../../internal/surface/surface.cue)
 
 ### Hooks Format
 
@@ -87,7 +79,7 @@ hooks:
 
 ### Component Hooks
 
-The shared component hook schema (`component_hooks.cue`) accepts any event-name key, rather than restricting the map to a fixed list. Component hook entries contain optional `matcher` and required `hooks` arrays; their commands have `type: command` and optional `command` or exec-form `args`. This is narrower than [settings hooks](#settings-schema): component hooks do not accept `prompt`, `agent`, `http`, or `mcp_tool` command types.
+The shared component hook schema (`component_hooks.cue`) checks structure. The Go lint rule checks names against the events marked `component: true` in the [catalog](../../internal/surface/surface.cue). Component hook entries contain optional `matcher` and required `hooks` arrays; their commands have `type: command` and optional `command` or exec-form `args`. This is narrower than [settings hooks](#settings-schema): component hooks do not accept `prompt`, `agent`, `http`, or `mcp_tool` command types.
 
 **Component hook fields**:
 - `matcher` (optional): Tool name pattern to match
@@ -327,9 +319,7 @@ Hook types include `command`, `prompt`, `agent` (v2.1.0+), `http` (v2.1.63+), an
 
 #### Hook Events
 
-`PreToolUse`, `PermissionRequest`, `PostToolUse`, `PostToolUseFailure`, `PostToolBatch`, `Notification`, `UserPromptSubmit`, `UserPromptExpansion`, `Stop`, `StopFailure`, `SubagentStart`, `SubagentStop`, `PreCompact`, `SessionStart`, `SessionEnd`, `TeammateIdle`, `TaskCompleted`, `TaskCreated`, `ConfigChange`, `WorktreeCreate`, `WorktreeRemove`, `InstructionsLoaded`, `PostCompact`, `Elicitation`, `ElicitationResult`, `CwdChanged`, `FileChanged`, `DirectoryAdded`, `PermissionDenied`, `Setup`, `MessageDisplay`, `PreModelSwitch`, `PostModelSwitch`, `PreSkillShellCommand` (v2.1.331), `Interrupt` (v2.1.335)
-
-This is the canonical hook-event list; other pages link here rather than restating it.
+Settings accept every event listed in `#HookEvents`. Each entry identifies whether components can use it, whether settings accept a prompt handler, and whether a matcher is required. All three flags default to false. The Go lint rule prints the applicable event list when a name is unknown. [Hook event catalog](../../internal/surface/surface.cue)
 
 **Hook Fields**:
 - `matcher`: Pattern to match (optional for some events)

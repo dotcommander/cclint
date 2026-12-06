@@ -32,7 +32,7 @@ File contains well-formed JSON with proper syntax (valid braces, quotes, commas,
 **Category:** structural
 
 **Description:**
-Hook event names must match Anthropic's documented event types. The canonical list lives in the [hook events reference](../reference/schemas.md#hook-events).
+Settings accept every name in `#HookEvents`. [Hook event catalog](../../internal/surface/surface.cue)
 
 **Pass Criteria:**
 Every key in the `hooks` object matches a valid hook event name from Anthropic documentation.
@@ -40,7 +40,7 @@ Every key in the `hooks` object matches a valid hook event name from Anthropic d
 **Fail Message:**
 `Unknown hook event '[eventName]'. Valid events: <sorted list of all valid events>`
 
-**Source:** [Anthropic Docs - Hooks](https://code.claude.com/docs/en/hooks) - "Claude Code provides 33 hook events that execute at different lifecycle points: PreToolUse, PostToolUse, PostToolUseFailure, PostToolBatch, PermissionRequest, Notification, UserPromptSubmit, UserPromptExpansion, Stop, StopFailure, SubagentStart, SubagentStop, PreCompact, SessionStart, SessionEnd, TeammateIdle, TaskCompleted, TaskCreated, ConfigChange, WorktreeCreate, WorktreeRemove, InstructionsLoaded, PostCompact, Elicitation, ElicitationResult, CwdChanged, FileChanged, DirectoryAdded, PermissionDenied, Setup, MessageDisplay, PreModelSwitch, PostModelSwitch"
+**Source:** [Anthropic Docs - Hooks](https://code.claude.com/docs/en/hooks)
 
 ---
 
@@ -243,15 +243,15 @@ Hook object with `"type": "command"` contains `command` or `args`.
 **Category:** structural
 
 **Description:**
-Prompt hooks are only supported for specific events: Stop, SubagentStop, UserPromptSubmit, PreToolUse, PermissionRequest. Other events cannot use prompt-type hooks.
+Settings accept prompt hooks for events marked `prompt: true`. [Hook event catalog](../../internal/surface/surface.cue)
 
 **Pass Criteria:**
 If hook type is "prompt", the parent event must be one of the supported prompt hook events.
 
 **Fail Message:**
-`Event '[eventName]' hook [index] inner hook [innerIndex]: event '[eventName]' does not support prompt hooks. Prompt hooks only supported for: Stop, SubagentStop, UserPromptSubmit, PreToolUse, PermissionRequest`
+`Event '[eventName]' hook [index] inner hook [innerIndex]: event '[eventName]' does not support prompt hooks. Prompt hooks only supported for: <sorted list of prompt-eligible events>`
 
-**Source:** [Anthropic Docs - Hooks](https://code.claude.com/docs/en/hooks) - "Prompt hooks are supported for: Stop, SubagentStop, UserPromptSubmit, PreToolUse, PermissionRequest"
+**Source:** [Anthropic Docs - Hooks](https://code.claude.com/docs/en/hooks)
 
 ---
 

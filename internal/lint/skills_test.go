@@ -1,6 +1,8 @@
 package lint
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -644,5 +646,69 @@ func TestSkillLinterParseContent(t *testing.T) {
 				t.Error("ParseContent() body is empty")
 			}
 		})
+	}
+}
+
+func TestValidateSkillDirectoryBlocksTraversalAndSymlinks(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	skillDir := filepath.Join(root, "skills", "sample")
+	refsDir := filepath.Join(skillDir, "references")
+	scriptsDir := filepath.Join(skillDir, "scripts")
+	if err := os.MkdirAll(refsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(scriptsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(root, "references")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outsideRef := filepath.Join(outside, "leak.md")
+	if err := os.WriteFile(outsideRef, []byte("[chain](references/other.md)\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideRef, filepath.Join(refsDir, "linked.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideRef, filepath.Join(scriptsDir, "linked.sh")); err != nil {
+		t.Fatal(err)
+	}
+
+	skillPath := filepath.Join(skillDir, "SKILL.md")
+	contents := "See [escape](../../references/leak.md) and [link](references/linked.md).\n"
+	issues := ValidateSkillDirectory(skillPath, contents)
+	for _, issue := range issues {
+		if strings.Contains(issue.Message, "Reference chain detected") || strings.Contains(issue.File, "linked.sh") {
+			t.Fatalf("unexpected diagnostic across traversal/symlink: %+v", issue)
+		}
+	}
+}
+
+func TestSkillLinterEnforcesSkillSchemaExtensions(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	skillPath := filepath.Join(root, ".claude", "skills", "sample", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(skillPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(skillPath, []byte("---\nname: sample\ndescription: Sample skill.\n---\n## Quick Reference\n## Examples\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	extPath := filepath.Join(root, "skill-ext.cue")
+	if err := os.WriteFile(extPath, []byte("#Skill: {effort: string}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	summary, err := LintFilesWithOptions([]string{skillPath}, root, "", LinterOptions{
+		Quiet:            true,
+		SchemaExtensions: map[string]any{"skill": extPath},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.TotalErrors == 0 {
+		t.Fatal("expected schema extension error for missing effort field on skill")
 	}
 }

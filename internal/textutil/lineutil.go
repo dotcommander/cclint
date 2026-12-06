@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/dotcommander/cclint/internal/surface"
 	"github.com/dotcommander/cclint/internal/types"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
@@ -285,40 +286,6 @@ func GetSkillImprovements(content string, data map[string]any) []ImprovementReco
 	return recs
 }
 
-// KnownTools is the set of valid Claude Code tool names.
-// Source: Claude Code documentation.
-var KnownTools = map[string]bool{
-	// File operations
-	"Read": true, "Write": true, "Edit": true, "MultiEdit": true,
-	"Glob": true, "Grep": true, "LS": true,
-	// Execution
-	"Bash": true, "Task": true, "Agent": true,
-	// Web
-	"WebFetch": true, "WebSearch": true,
-	// Interactive
-	"AskUserQuestion": true, "TodoWrite": true,
-	"TaskCreate": true, "TaskUpdate": true, "TaskList": true, "TaskGet": true, "TaskStop": true,
-	// Special
-	"Skill": true, "LSP": true, "NotebookEdit": true,
-	"EnterPlanMode": true, "ExitPlanMode": true,
-	"EnterWorktree": true, "ExitWorktree": true,
-	"KillShell": true, "SendMessage": true, "Monitor": true,
-	"RemoteTrigger": true, "Workflow": true,
-	// Scheduling / background
-	"CronCreate": true, "CronDelete": true, "CronList": true,
-	"ScheduleWakeup": true, "PushNotification": true, "REPL": true,
-	// Conversation control (v2.1.214)
-	"EndConversation": true,
-	// Session feedback (v2.1.247)
-	"SendFeedback": true,
-	// Current-tool-list additions (verified v2.1.296)
-	"JavaScript": true, "ToolSearch": true, "SendUserMessage": true,
-	// Artifact tool family (backfill, binary-verified v2.1.318; present in the v2.1.316 binary)
-	"Artifact": true, "ArtifactComments": true, "ArtifactData": true, "ArtifactCheck": true,
-	// Wildcards
-	"*": true,
-}
-
 // DeprecatedTools maps tool names to their deprecation message.
 var DeprecatedTools = map[string]string{
 	"TaskOutput": "TaskOutput was removed in v2.1.277 — use Read on the background task's output file path instead",
@@ -327,6 +294,10 @@ var DeprecatedTools = map[string]string{
 // ValidateAllowedTools validates that allowed-tools and tools fields contain known tool names
 func ValidateAllowedTools(data map[string]any, filePath string, contents string) []types.ValidationError {
 	var warnings []types.ValidationError
+	catalog, err := surface.Builtin()
+	if err != nil {
+		return []types.ValidationError{{File: filePath, Message: err.Error(), Severity: types.SeverityError, Source: types.SourceCClintObserve}}
+	}
 
 	// Check both "tools" and "allowed-tools" fields
 	toolsFields := []string{"tools", "allowed-tools", "disallowed-tools", "disallowedTools"}
@@ -343,7 +314,7 @@ func ValidateAllowedTools(data map[string]any, filePath string, contents string)
 				continue
 			}
 			baseTool := ExtractBaseToolName(tool)
-			if !KnownTools[baseTool] {
+			if baseTool != "*" && !catalog.HasTool(baseTool) {
 				warnings = append(warnings, types.ValidationError{
 					File:     filePath,
 					Message:  fmt.Sprintf("Unknown tool '%s' in %s. Check spelling or verify it's a valid tool.", tool, field),

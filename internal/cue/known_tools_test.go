@@ -1,126 +1,92 @@
 package cue
 
 import (
-	"regexp"
-	"sort"
+	"maps"
 	"strings"
 	"testing"
 
-	"github.com/dotcommander/cclint/internal/textutil"
+	"cuelang.org/go/cue"
+
+	"github.com/dotcommander/cclint/internal/surface"
 )
 
-// quotedStringRe extracts a single quoted token's inner text. Used to parse the
-// members of the generated #KnownTool definition line.
-var quotedStringRe = regexp.MustCompile(`"([^"]+)"`)
-
-// TestKnownToolUnionMatchesSource asserts that knownToolUnionCUE() — the single
-// generator feeding the CUE #KnownTool union — reproduces exactly the union of
-// textutil.KnownTools (minus the "*" wildcard) and schemaOnlyTools. Since the
-// CUE schemas no longer hand-maintain #KnownTool (it is injected at load time
-// from this generator), this is the drift guard: adding a tool to one side and
-// not the other fails the build.
-func TestKnownToolUnionMatchesSource(t *testing.T) {
+func TestFrontmatterToolForms(t *testing.T) {
 	t.Parallel()
-
-	// Expected: KnownTools minus "*", plus the schema-only tools.
-	expected := make(map[string]struct{}, len(textutil.KnownTools)+len(schemaOnlyTools))
-	for name := range textutil.KnownTools {
-		if name == "*" {
-			continue
-		}
-		expected[name] = struct{}{}
-	}
-	for _, name := range schemaOnlyTools {
-		expected[name] = struct{}{}
-	}
-
-	// Actual: parse the quoted members out of the generated definition.
-	got := make(map[string]struct{}, len(expected))
-	for _, m := range quotedStringRe.FindAllStringSubmatch(knownToolUnionCUE(), -1) {
-		got[m[1]] = struct{}{}
-	}
-
-	if len(got) == 0 {
-		t.Fatal("knownToolUnionCUE() produced no members")
-	}
-
-	// Symmetric diff for a clear mismatch message.
-	var missing, extra []string
-	for name := range expected {
-		if _, ok := got[name]; !ok {
-			missing = append(missing, name)
-		}
-	}
-	for name := range got {
-		if _, ok := expected[name]; !ok {
-			extra = append(extra, name)
-		}
-	}
-	sort.Strings(missing)
-	sort.Strings(extra)
-
-	if len(missing) > 0 || len(extra) > 0 {
-		var b strings.Builder
-		if len(missing) > 0 {
-			b.WriteString("missing from generated union: " + strings.Join(missing, ", ") + ". ")
-		}
-		if len(extra) > 0 {
-			b.WriteString("unexpected in generated union: " + strings.Join(extra, ", ") + ". ")
-		}
-		t.Errorf("%supdate textutil.KnownTools or schemaOnlyTools — the CUE union is generated from them.", b.String())
-	}
-}
-
-// TestKnownToolUnionExcludesWildcard asserts the "*" wildcard is never a union
-// member (it is a sibling union option of #KnownTool, handled separately).
-func TestKnownToolUnionExcludesWildcard(t *testing.T) {
-	t.Parallel()
-
-	union := knownToolUnionCUE()
-	if !strings.Contains(union, `"Read"`) {
-		t.Errorf("generated union missing a real tool: %s", union)
-	}
-	if strings.Contains(union, `"DBClient"`) == false {
-		t.Errorf("generated union missing schema-only tool DBClient: %s", union)
-	}
-	if strings.Contains(union, `"*"`) {
-		t.Errorf("generated union must not include the \"*\" wildcard: %s", union)
-	}
-}
-
-// TestKnownToolUnionInjectedValidates exercises the end-to-end injection path:
-// the generated #KnownTool union is wired into the loaded schemas at load time,
-// so validation accepts a known tool and rejects an unknown one. This proves
-// the injected union actually drives validation, not just the generator string.
-func TestKnownToolUnionInjectedValidates(t *testing.T) {
-	t.Parallel()
-
 	v := NewValidator()
 	if err := v.LoadSchemas(); err != nil {
-		t.Fatalf("LoadSchemas: %v", err)
+		t.Fatal(err)
 	}
-
-	// A real tool in the union must produce no validation errors.
-	if errs, err := v.ValidateAgent(map[string]any{
-		"name":        "test-agent",
-		"description": "test",
-		"tools":       []any{"Read"},
-	}); err != nil {
-		t.Fatalf("ValidateAgent(valid tool): unexpected error: %v", err)
-	} else if len(errs) != 0 {
-		t.Errorf("ValidateAgent(valid tool): expected no errors, got %d: %v", len(errs), errs)
+	for _, tc := range []struct {
+		name  string
+		value any
+		valid bool
+	}{
+		{"ordinary", []any{"Read"}, true},
+		{"unknown", []any{"UnknownTool"}, false},
+		{"schema only KillBash", []any{"KillBash"}, true},
+		{"schema only DBClient", []any{"DBClient"}, true},
+		{"wildcard", "*", true},
+		{"wildcard in array", []any{"*"}, false},
+		{"scoped", []any{"Bash(npm:*)"}, true},
+		{"MCP", []any{"mcp__server__tool"}, true},
+	} {
+		for _, kind := range []string{"agent", "command", "skill"} {
+			t.Run(kind+"/"+tc.name, func(t *testing.T) {
+				field := "allowed-tools"
+				if kind == "agent" {
+					field = "tools"
+				}
+				data := map[string]any{"name": "sample", "description": "Sample.", field: tc.value}
+				diagnostics, err := v.validateSchema(kind, data)
+				if err != nil || (len(diagnostics) == 0) != tc.valid {
+					t.Fatalf("diagnostics = %v, error = %v, want valid = %v", diagnostics, err, tc.valid)
+				}
+			})
+		}
 	}
+}
 
-	// An unknown tool must produce a validation error.
-	errs, err := v.ValidateAgent(map[string]any{
-		"name":        "test-agent",
-		"description": "test",
-		"tools":       []any{"DefinitelyNotARealTool"},
-	})
+func TestSurfaceAdditionAndFailedReload(t *testing.T) {
+	t.Parallel()
+	source := surface.Source() + `
+#HookEvents: SyntheticEvent: {component: true, prompt: true, matcherRequired: true}
+#ToolCatalog: SyntheticTool: {}
+`
+	catalog, err := surface.Load(source)
 	if err != nil {
-		t.Fatalf("ValidateAgent(unknown tool): unexpected error: %v", err)
+		t.Fatal(err)
 	}
-	if len(errs) == 0 {
-		t.Errorf("ValidateAgent(unknown tool): expected a validation error for an unknown tool, got none")
+	for _, group := range []surface.EventGroup{surface.Settings, surface.Component, surface.Prompt, surface.MatcherRequired} {
+		if !catalog.HasEvent(group, "SyntheticEvent") || !strings.Contains(catalog.EventLabel(group), "SyntheticEvent") {
+			t.Errorf("synthetic event missing from group %d", group)
+		}
+	}
+	if !catalog.HasTool("SyntheticTool") {
+		t.Error("synthetic tool missing from Go lookup")
+	}
+	v := NewValidator()
+	if err := v.loadSchemas(schemaFS, source); err != nil {
+		t.Fatal(err)
+	}
+	before := maps.Clone(v.schemas)
+	for _, broken := range []string{"#HookEvents: [", source + "\n#HookEvents: SyntheticEvent: {prompt: 42}"} {
+		err := v.loadSchemas(schemaFS, broken)
+		if err == nil || !strings.Contains(err.Error(), "surface.cue") {
+			t.Fatalf("malformed surface error = %v", err)
+		}
+		if !maps.Equal(v.schemas, before) {
+			t.Fatal("malformed surface replaced the published schemas")
+		}
+	}
+	// The previously compiled union is still usable after either failure.
+	union := v.schemas["agent"].LookupPath(cue.MakePath(cue.Def("KnownTool")))
+	for name, valid := range map[string]bool{"SyntheticTool": true, "KillBash": true, "DBClient": true, "*": false, "UnknownTool": false} {
+		if err := union.Unify(v.ctx.Encode(name)).Validate(); (err == nil) != valid {
+			t.Errorf("#KnownTool(%q) error = %v, want valid = %v", name, err, valid)
+		}
+	}
+	data := map[string]any{"name": "sample", "description": "Sample.", "tools": []any{"SyntheticTool"}}
+	if diagnostics, err := v.ValidateAgent(data); err != nil || len(diagnostics) != 0 {
+		t.Errorf("agent rejected synthetic tool: %v, %v", diagnostics, err)
 	}
 }

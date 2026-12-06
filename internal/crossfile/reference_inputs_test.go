@@ -160,3 +160,44 @@ func TestUserScopeCannotRestoreExcludedSkillInHomeLayout(t *testing.T) {
 		t.Fatal("a separate project lost its user-scope fallback")
 	}
 }
+
+func TestUserScopeAgentTraversalBlocked(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	agentDir := filepath.Join(root, "agents")
+	if err := os.MkdirAll(agentDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("# README"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v := NewCrossFileValidator(nil)
+	v.userScopeAgentDir = agentDir
+	for _, name := range []string{"", ".", "..", "../README", `..\README`, filepath.Join(root, "README")} {
+		if v.hasUserAgentFile(name) {
+			t.Fatalf("hasUserAgentFile(%q) bypassed user-scope containment", name)
+		}
+	}
+}
+
+func TestMarketplacePluginDoesNotOverwriteUserComponent(t *testing.T) {
+	t.Parallel()
+	files := []discovery.File{
+		{Type: discovery.FileTypeAgent, RelPath: "agents/helper.md", Contents: "user agent"},
+		{Type: discovery.FileTypeAgent, RelPath: "plugins/marketplaces/mkt/plugins/p/agents/helper.md", Contents: "plugin agent"},
+		{Type: discovery.FileTypeSkill, RelPath: "skills/helper/SKILL.md", Contents: "user skill"},
+		{Type: discovery.FileTypeSkill, RelPath: "plugins/marketplaces/mkt/plugins/p/skills/helper/SKILL.md", Contents: "plugin skill"},
+		{Type: discovery.FileTypeCommand, RelPath: "commands/helper.md", Contents: "user cmd"},
+		{Type: discovery.FileTypeCommand, RelPath: "plugins/marketplaces/mkt/plugins/p/commands/helper.md", Contents: "plugin cmd"},
+	}
+	v := NewCrossFileValidator(files)
+	if v.agents["helper"].Contents != "user agent" {
+		t.Fatalf("marketplace agent overwrote user agent: %+v", v.agents["helper"])
+	}
+	if v.skills["helper"].Contents != "user skill" {
+		t.Fatalf("marketplace skill overwrote user skill: %+v", v.skills["helper"])
+	}
+	if v.commands["helper"].Contents != "user cmd" {
+		t.Fatalf("marketplace command overwrote user command: %+v", v.commands["helper"])
+	}
+}

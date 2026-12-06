@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/dotcommander/cclint/internal/cue"
+	"github.com/dotcommander/cclint/internal/surface"
 	"github.com/dotcommander/cclint/internal/textutil"
 )
 
@@ -106,6 +107,10 @@ func validatePermissionEntries(entries any, listName string, filePath string) []
 		return errors
 	}
 
+	catalog, err := surface.Builtin()
+	if err != nil {
+		return []cue.ValidationError{{File: filePath, Message: err.Error(), Severity: cue.SeverityError, Source: cue.SourceCClintObserve}}
+	}
 	for i, entry := range arr {
 		str, ok := entry.(string)
 		if !ok || str == "" {
@@ -120,7 +125,7 @@ func validatePermissionEntries(entries any, listName string, filePath string) []
 
 		// Extract tool name from patterns like "Bash(npm*)" or plain "Read"
 		toolName := canonicalToolName(str)
-		if !isKnownTool(toolName) {
+		if !isKnownTool(toolName, catalog) {
 			errors = append(errors, cue.ValidationError{
 				File:     filePath,
 				Message:  fmt.Sprintf("permissions.%s[%d]: unrecognized tool name '%s' in '%s'", listName, i, toolName, str),
@@ -144,9 +149,6 @@ func canonicalToolName(entry string) string {
 }
 
 // isKnownTool checks whether a tool name is in the known tools set.
-func isKnownTool(name string) bool {
-	if name == "mcp__" {
-		return true
-	}
-	return textutil.KnownTools[name]
+func isKnownTool(name string, catalog *surface.Catalog) bool {
+	return name == "mcp__" || name == "*" || catalog.HasTool(name)
 }

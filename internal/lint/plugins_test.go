@@ -961,3 +961,16 @@ func TestValidatePluginPathsExist(t *testing.T) {
 		})
 	}
 }
+
+func TestFindJSONFieldLineEscapesRegexMetachars(t *testing.T) {
+	t.Parallel()
+	contents := "{\n  \"[bad\": 1,\n  \"a(b\": 2,\n  \"x\\\\\": 3\n}"
+	for _, key := range []string{"[bad", "a(b", `x\`} {
+		if line := FindJSONFieldLine(contents, key); line == 0 {
+			t.Errorf("FindJSONFieldLine(%q) returned 0", key)
+		}
+	}
+	linter := NewPluginLinter("")
+	data := map[string]any{"name": "p", "description": "d", "author": map[string]any{"name": "a"}, "[bad": 1, "a(b": 2}
+	_ = linter.ValidateSpecific(data, ".claude-plugin/plugin.json", contents)
+}

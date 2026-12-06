@@ -1,6 +1,7 @@
 package output
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -139,5 +140,31 @@ func checkMarkdownImprovements(t *testing.T, content string, show bool, want []t
 	}
 	if show && strings.Index(content, want[0].Description) > strings.Index(content, want[1].Description) {
 		t.Error("recommendation order changed")
+	}
+}
+
+func TestConsoleImprovementsPlainOutputHasNoANSI(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	f := NewConsoleFormatter(false, false, false, true)
+	f.writer = &buf
+	summary := &lint.LintSummary{
+		TotalFiles: 1, SuccessfulFiles: 1,
+		Results: []lint.LintResult{{
+			File: "agents/sample.md", Type: "agent", Success: true,
+			Improvements: []textutil.ImprovementRecommendation{
+				{Description: "Add an example", PointValue: 4, Line: 7},
+			},
+		}},
+	}
+	if err := f.Format(summary); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	if strings.Contains(out, "\x1b[") {
+		t.Fatalf("unexpected ANSI escape sequence in non-TTY output: %q", out)
+	}
+	if !strings.Contains(out, "Improvements:") || !strings.Contains(out, "+4 pts: Add an example (line 7)") {
+		t.Fatalf("missing improvement text in output: %q", out)
 	}
 }

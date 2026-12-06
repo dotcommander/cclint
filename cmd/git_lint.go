@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -28,20 +29,18 @@ func runGitLint(opts executionOptions, cmd *lintCommand) error {
 	}
 
 	repoRoot, rootErr := git.RepositoryRoot(gitRoot)
-	if rootErr == nil && stringValue(opts.root) == "" && !cfg.RootExplicit {
+	if rootErr != nil {
+		if errors.Is(rootErr, git.ErrNotGitRepo) {
+			if !cfg.Quiet {
+				fmt.Fprintf(os.Stderr, "Warning: Not in a git repository. Falling back to full lint.\n\n")
+			}
+			return runLint(opts)
+		}
+		return rootErr
+	}
+	if stringValue(opts.root) == "" && !cfg.RootExplicit {
 		cfg.Root = repoRoot
 		gitRoot = repoRoot
-	}
-	// Check if in git repository
-	if !git.IsGitRepo(gitRoot) {
-		if !cfg.Quiet {
-			fmt.Fprintf(os.Stderr, "Warning: Not in a git repository. Falling back to full lint.\n\n")
-		}
-		return runLint(opts)
-	}
-
-	if rootErr != nil {
-		return rootErr
 	}
 
 	// Get files from git

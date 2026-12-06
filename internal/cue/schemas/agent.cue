@@ -1,7 +1,6 @@
 package schemas
 
 import (
-	"regexp"
 	"strings"
 )
 
@@ -70,26 +69,4 @@ import (
 validate: {
 	input: #Agent
 	result: true
-}
-
-// ============================================================================
-// Additional Validation Functions
-// ============================================================================
-
-// Check if a color value is valid
-#isValidColor: {
-	color: string
-	valid: strings.Contains("red,blue,green,yellow,purple,orange,pink,cyan,gray,magenta,white", color)
-}
-
-// Check if model value is valid
-#isValidModel: {
-	model: string
-	valid: strings.Contains("sonnet,opus,haiku,fable,best,sonnet[1m],opus[1m],fable[1m],opusplan,inherit", model) || regexp.Match("^claude-[a-z0-9-]+(\\[[0-9a-z]+\\])?$", model)
-}
-
-// Check if name format is valid (lowercase, numbers, hyphens)
-#isValidName: {
-	name: string
-	valid: regexp.Match("^([a-z0-9-]+)$", name)
 }

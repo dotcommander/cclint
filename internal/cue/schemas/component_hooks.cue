@@ -29,13 +29,12 @@
 
 // Component hook entry - matcher is optional (e.g., Stop hook doesn't need a matcher)
 #ComponentHook: {
-	matcher?: string                  // optional tool matcher (e.g., "Bash", "Write")
-	hooks: [...#ComponentHookCommand] // array of commands to run
+	matcher?: string | {toolName?: string, ...} // optional tool matcher (e.g., "Bash", {toolName: "Write"})
+	hooks: [...#ComponentHookCommand]          // array of commands to run
 }
 
 // Component hooks configuration - maps event names to hook arrays.
-// Known events: PreToolUse, PostToolUse, Stop, Start.
-// Allow any string key for future event types.
+// Go checks event names against surface.cue and reports the applicable list.
 #ComponentHooks: {
 	[string]: [...#ComponentHook]
 }

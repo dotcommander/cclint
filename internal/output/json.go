@@ -3,7 +3,6 @@ package output
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"time"
 
 	"github.com/dotcommander/cclint/internal/cue"
@@ -147,7 +146,7 @@ func (f *JSONFormatter) writeJSON(report JSONReport) error {
 	}
 
 	if f.outputFile != "" {
-		if writeErr := os.WriteFile(f.outputFile, jsonBytes, 0600); writeErr != nil {
+		if writeErr := writeReport(f.outputFile, jsonBytes); writeErr != nil {
 			return fmt.Errorf("error writing to file %s: %w", f.outputFile, writeErr)
 		}
 		return nil

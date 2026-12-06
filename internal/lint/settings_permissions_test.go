@@ -1,10 +1,10 @@
 package lint
 
 import (
-	"sort"
+	"slices"
 	"testing"
 
-	"github.com/dotcommander/cclint/internal/textutil"
+	"github.com/dotcommander/cclint/internal/surface"
 )
 
 func TestValidatePermissions(t *testing.T) {
@@ -218,7 +218,7 @@ func TestValidatePermissions(t *testing.T) {
 		{
 			name: "all known tools are valid",
 			perms: map[string]any{
-				"allow": allKnownPermissionTools(),
+				"allow": allKnownPermissionTools(t),
 			},
 			wantErrors: 0,
 		},
@@ -250,15 +250,13 @@ func TestValidatePermissions(t *testing.T) {
 	}
 }
 
-func allKnownPermissionTools() []any {
-	tools := make([]string, 0, len(textutil.KnownTools))
-	for tool := range textutil.KnownTools {
-		if tool == "*" {
-			continue
-		}
-		tools = append(tools, tool)
+func allKnownPermissionTools(t *testing.T) []any {
+	t.Helper()
+	catalog, err := surface.Builtin()
+	if err != nil {
+		t.Fatal(err)
 	}
-	sort.Strings(tools)
+	tools := slices.Sorted(catalog.ToolNames())
 
 	values := make([]any, 0, len(tools))
 	for _, tool := range tools {

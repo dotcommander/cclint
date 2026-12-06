@@ -99,8 +99,7 @@ func (l *SkillLinter) ParseContent(contents string) (map[string]any, string, err
 }
 
 func (l *SkillLinter) ValidateCUE(validator *cue.Validator, data map[string]any) ([]cue.ValidationError, error) {
-	// Skills don't use CUE validation currently
-	return nil, nil
+	return validator.ValidateSkill(data)
 }
 
 func (l *SkillLinter) ValidateSpecific(data map[string]any, filePath, contents string) []cue.ValidationError {

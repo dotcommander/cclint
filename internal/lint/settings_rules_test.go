@@ -2,6 +2,8 @@ package lint
 
 import (
 	"testing"
+
+	"github.com/dotcommander/cclint/internal/surface"
 )
 
 func TestValidateRules(t *testing.T) {
@@ -116,6 +118,10 @@ func TestValidateRules(t *testing.T) {
 }
 
 func TestValidateMatcherToolName(t *testing.T) {
+	catalog, err := surface.Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
 	tests := []struct {
 		name            string
 		toolNamePattern string
@@ -216,7 +222,7 @@ func TestValidateMatcherToolName(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			errs := validateMatcherToolName(tt.toolNamePattern, "test location", "test.json")
+			errs := validateMatcherToolName(tt.toolNamePattern, "test location", "test.json", catalog)
 			if len(errs) != tt.wantErrorCount {
 				t.Errorf("validateMatcherToolName(%q) error count = %d, want %d", tt.toolNamePattern, len(errs), tt.wantErrorCount)
 				for _, e := range errs {

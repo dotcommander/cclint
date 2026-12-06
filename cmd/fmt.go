@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -99,25 +100,30 @@ func formatOneFile(opts executionOptions, cmd *fmtCommand, filePath, root string
 		return false, nil
 	}
 
-	content, err := os.ReadFile(absPath)
+	logicalPath, err := filepath.Abs(filePath)
+	if err != nil {
+		return false, fmt.Errorf("cannot resolve %s: %w", filePath, err)
+	}
+
+	original, err := readFormatSource(logicalPath)
 	if err != nil {
 		return false, fmt.Errorf("error reading %s: %w", filePath, err)
 	}
 
 	formatter := format.NewComponentFormatter(fileType.String())
-	formatted, err := formatter.Format(string(content))
+	formatted, err := formatter.Format(original.text)
 	if err != nil {
 		return false, fmt.Errorf("error formatting %s: %w", filePath, err)
 	}
 
-	if string(content) == formatted {
+	if original.text == formatted {
 		if boolValue(opts.verbose) {
 			fmt.Printf("%s already formatted\n", filePath)
 		}
 		return false, nil
 	}
 
-	return true, emitFormatted(opts, cmd, absPath, filePath, string(content), formatted)
+	return true, emitFormatted(opts, cmd, logicalPath, filePath, original, formatted)
 }
 
 // resolveFileType determines the component type for a file. If the type cannot
@@ -139,17 +145,17 @@ func resolveFileType(opts executionOptions, cmd *fmtCommand, absPath, displayPat
 }
 
 // emitFormatted writes or displays the formatted output based on the active mode.
-func emitFormatted(opts executionOptions, cmd *fmtCommand, absPath, displayPath, original, formatted string) error {
+func emitFormatted(opts executionOptions, cmd *fmtCommand, logicalPath, displayPath string, original formatSource, formatted string) error {
 	switch {
 	case cmd.Check:
 		if !boolValue(opts.quiet) {
 			fmt.Printf("%s needs formatting\n", displayPath)
 		}
 	case cmd.Diff:
-		fmt.Print(format.Diff(original, formatted, displayPath))
+		fmt.Print(format.Diff(original.text, formatted, displayPath))
 	case cmd.Write:
-		if err := replaceFormattedFile(absPath, formatted, os.Rename); err != nil {
-			return fmt.Errorf("error writing %s: %w", absPath, err)
+		if err := replaceFormattedFile(logicalPath, original, formatted, os.Rename); err != nil {
+			return fmt.Errorf("error writing %s: %w", displayPath, err)
 		}
 		if !boolValue(opts.quiet) {
 			fmt.Printf("Formatted %s\n", displayPath)
@@ -160,10 +166,33 @@ func emitFormatted(opts executionOptions, cmd *fmtCommand, absPath, displayPath,
 	return nil
 }
 
+type formatSource struct {
+	info os.FileInfo
+	text string
+}
+
+// Capture identity and bytes from the same open file.
+func readFormatSource(path string) (formatSource, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return formatSource{}, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return formatSource{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return formatSource{}, fmt.Errorf("cannot format non-regular file %s", path)
+	}
+	data, err := io.ReadAll(f)
+	return formatSource{info: info, text: string(data)}, err
+}
+
 // replaceFormattedFile prepares the complete replacement beside the original.
 // All fallible writes finish before rename, so a failed operation preserves the
 // original bytes. Resolve links first to preserve an explicitly selected link.
-func replaceFormattedFile(path, content string, rename func(string, string) error) error {
+func replaceFormattedFile(path string, original formatSource, content string, rename func(string, string) error) error {
 	target, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return err
@@ -172,8 +201,8 @@ func replaceFormattedFile(path, content string, rename func(string, string) erro
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("cannot replace non-regular file %s", path)
+	if !os.SameFile(info, original.info) {
+		return fmt.Errorf("%s changed during formatting", path)
 	}
 	temporary, err := os.CreateTemp(filepath.Dir(target), ".cclint-fmt-*")
 	if err != nil {
@@ -192,6 +221,13 @@ func replaceFormattedFile(path, content string, rename func(string, string) erro
 	}
 	if err := temporary.Close(); err != nil {
 		return err
+	}
+	current, err := readFormatSource(path)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(original.info, current.info) || current.text != original.text || current.info.Mode() != info.Mode() {
+		return fmt.Errorf("%s changed during formatting", path)
 	}
 	return rename(temporary.Name(), target)
 }
