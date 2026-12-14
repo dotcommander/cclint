@@ -5,69 +5,43 @@ import (
 	"path/filepath"
 )
 
-// FindProjectRoot searches for a project root starting from the given path
-// and climbing up the directory tree if needed.
+// FindProjectRoot returns the nearest project root or the absolute start path
+// when no marker exists.
 func FindProjectRoot(startPath string) (string, error) {
-	// Convert to absolute path
-	absPath, err := filepath.Abs(startPath)
-	if err != nil {
-		return "", err
-	}
-
-	// Climb up the directory tree
-	currentDir := absPath
-	for {
-		// Check if current directory is a project root
-		if isProjectRoot(currentDir) {
-			return currentDir, nil
-		}
-
-		// Go up one level
-		parent := filepath.Dir(currentDir)
-		if parent == currentDir {
-			// Reached filesystem root
-			break
-		}
-		currentDir = parent
-	}
-
-	// Default to current directory if no project root found
-	return absPath, nil
+	root, _, err := LookupProjectRoot(startPath)
+	return root, err
 }
 
-// isProjectRoot determines if a directory is a project root.
-//
-// Claude Code plugins (directories containing .claude-plugin/plugin.json) are
-// checked first so FindProjectRoot stops at the innermost plugin directory
-// before climbing out to a surrounding git repo. This allows cclint to resolve
-// component paths correctly when a plugin is nested inside a larger repo, e.g.
-// plugins/dc/{agents,commands,skills}/... inside a repo with .git at the top.
-func isProjectRoot(path string) bool {
-	// Check for .claude-plugin/plugin.json (Claude Code plugin root).
-	// Checked before .git so plugin dirs nested inside a git repo are found first.
-	if _, err := os.Stat(filepath.Join(path, ".claude-plugin", "plugin.json")); err == nil {
-		return true
+// LookupProjectRoot distinguishes a marker in the starting directory from the
+// fallback to that same directory. An unreadable marker is not a missing one.
+func LookupProjectRoot(startPath string) (root string, found bool, err error) {
+	start, err := filepath.Abs(startPath)
+	if err != nil {
+		return "", false, err
 	}
-
-	// Check for .git directory
-	if _, err := os.Stat(filepath.Join(path, ".git")); err == nil {
-		return true
+	for dir := start; ; dir = filepath.Dir(dir) {
+		found, err := isProjectRoot(dir)
+		if err != nil {
+			return "", false, err
+		}
+		if found {
+			return dir, true, nil
+		}
+		if filepath.Dir(dir) == dir {
+			return start, false, nil
+		}
 	}
+}
 
-	// Check for .claude directory
-	if _, err := os.Stat(filepath.Join(path, ".claude")); err == nil {
-		return true
+// Test all markers at each level so a nested plugin takes precedence over
+// the enclosing repository.
+func isProjectRoot(path string) (bool, error) {
+	for _, marker := range []string{".claude-plugin/plugin.json", ".git", ".claude", "package.json", "go.mod"} {
+		if _, err := os.Stat(filepath.Join(path, marker)); err == nil {
+			return true, nil
+		} else if !os.IsNotExist(err) {
+			return false, err
+		}
 	}
-
-	// Check for package.json (for JS/TS projects)
-	if _, err := os.Stat(filepath.Join(path, "package.json")); err == nil {
-		return true
-	}
-
-	// Check for go.mod (for Go projects)
-	if _, err := os.Stat(filepath.Join(path, "go.mod")); err == nil {
-		return true
-	}
-
-	return false
+	return false, nil
 }

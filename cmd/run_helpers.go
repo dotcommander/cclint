@@ -51,11 +51,7 @@ func applyCLIOverrides(cfg *config.Config, opts executionOptions) {
 }
 
 func runOrchestratedLint(cfg *config.Config, opts executionOptions, linters []lint.LinterEntry) (*lint.Result, error) {
-	orchestrator := lint.NewOrchestrator(cfg, lint.OrchestratorConfig{
-		UseBaseline:    boolValue(opts.baseline),
-		CreateBaseline: boolValue(opts.baselineCreate),
-		BaselinePath:   stringValueOr(opts.baselinePath, ".cclintbaseline.json"),
-	})
+	orchestrator := newOrchestrator(cfg, opts)
 	if linters != nil {
 		orchestrator.WithLinters(linters)
 	}
@@ -71,24 +67,24 @@ func runOrchestratedLint(cfg *config.Config, opts executionOptions, linters []li
 	return result, nil
 }
 
-func formatSummaryOutput(cfg *config.Config, summary *lint.LintSummary) error {
-	return output.FormatSummary(cfg, summary)
+func formatSummaryOutput(cfg *config.Config, summary *lint.LintSummary, result *lint.Result) error {
+	return output.FormatSummaryTo(cfg, summary, result.Report)
 }
 
 func formatFullRunOutput(cfg *config.Config, result *lint.Result) error {
-	return output.FormatAll(cfg, result.Summaries, result.StartTime)
+	return output.FormatAllTo(cfg, result.Summaries, result.StartTime, result.Report)
 }
 
-func printBaselineSummary(ignored lint.IgnoredCounts, quiet bool) {
-	if ignored.Total == 0 || quiet {
+func printBaselineSummary(result *lint.Result, quiet bool) {
+	if result.BaselineIgnored == 0 || quiet {
 		return
 	}
 	warnings := ""
-	if ignored.Warnings > 0 {
-		warnings = fmt.Sprintf(", %d warnings", ignored.Warnings)
+	if result.WarningsIgnored > 0 {
+		warnings = fmt.Sprintf(", %d warnings", result.WarningsIgnored)
 	}
 	fmt.Fprintf(os.Stderr, "\n%d baseline issues ignored (%d errors%s, %d suggestions)\n",
-		ignored.Total, ignored.Errors, warnings, ignored.Suggestions)
+		result.BaselineIgnored, result.ErrorsIgnored, warnings, result.SuggestionsIgnored)
 }
 
 func printValidationReminder(cfg *config.Config) {
@@ -128,12 +124,45 @@ func stringValueOr(value *string, fallback string) string {
 }
 
 func lintSelectedFiles(cfg *config.Config, files []string, root, typeOverride string) (*lint.LintSummary, error) {
-	return lint.LintFilesWithOptions(files, root, typeOverride, lint.LinterOptions{
+	return lint.LintFilesWithOptions(files, root, typeOverride, selectionOptions(cfg))
+}
+
+func selectionOptions(cfg *config.Config) lint.LinterOptions {
+	return lint.LinterOptions{
 		Quiet: cfg.Quiet, Verbose: cfg.Verbose, Exclude: cfg.Exclude, FollowSymlinks: cfg.FollowSymlinks,
 		SkipSchemaValidation: !cfg.Schemas.Enabled, SchemaExtensions: cfg.Schemas.Extensions,
-	})
+	}
 }
 
 func processSelected(cfg *config.Config, opts executionOptions, summary *lint.LintSummary) (*lint.Result, error) {
-	return lint.NewOrchestrator(cfg, lint.OrchestratorConfig{UseBaseline: boolValue(opts.baseline), CreateBaseline: boolValue(opts.baselineCreate), BaselinePath: stringValueOr(opts.baselinePath, ".cclintbaseline.json")}).ProcessSelected(summary)
+	return newOrchestrator(cfg, opts).ProcessSelected(summary)
+}
+
+func newOrchestrator(cfg *config.Config, opts executionOptions) *lint.Orchestrator {
+	return lint.NewOrchestrator(cfg, lint.OrchestratorConfig{
+		UseBaseline:    boolValue(opts.baseline),
+		CreateBaseline: boolValue(opts.baselineCreate),
+		BaselinePath:   stringValueOr(opts.baselinePath, ".cclintbaseline.json"),
+	})
+}
+
+func runEmptyGit(cfg *config.Config, opts executionOptions) error {
+	result, err := newOrchestrator(cfg, opts).EmptySelection()
+	if err != nil {
+		return err
+	}
+	return reportLintOutcome(cfg, opts, result, func() error {
+		if cfg.Quiet {
+			return nil
+		}
+		if cfg.Format == "console" {
+			const msg = "No files to lint\n"
+			if result.Report != nil {
+				return result.Report.Publish([]byte(msg))
+			}
+			_, err := fmt.Fprint(output.NewCheckedWriter(os.Stdout), msg)
+			return err
+		}
+		return formatSummaryOutput(cfg, &lint.LintSummary{StartTime: result.StartTime}, result)
+	})
 }

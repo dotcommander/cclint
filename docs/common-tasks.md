@@ -63,6 +63,25 @@ cclint fmt --write agents skills
 Multiple component selectors form one selection. Explicit file or directory
 arguments override component selectors; `--file` overrides positional selections.
 
+The formatter keeps Markdown hard breaks, tabs and literal examples intact.
+It orders frontmatter fields and normalizes separator spacing and terminal
+newlines. For large replacements above four million unmatched line pairs,
+the diff shows the whole changed interval as deletions followed by insertions.
+
+Every successful `fmt --write` swap leaves the original file beside the new
+one under a unique `.cclint-recovery-*` name. Unless you use `--quiet`, the
+confirmation includes the path. An editor with the original file open may
+still save to that recovery file after formatting finishes. Close the editor,
+compare both files and merge any edits you need. Remove the recovery file
+manually only when you are sure you have all changes. If a confirmation fails,
+check the reported recovery path before repeating the command. Unchanged files,
+check mode and diff previews create no recovery files. If atomic exchange
+is unavailable, use check, diff or stdout mode.
+
+Explicit files under `agents`, `commands`, `skills`, `rules` and `output-styles`
+can use the nearest matching layout when no project marker exists. For
+ambiguous Markdown, specify `--type`.
+
 Run on changed files:
 
 ```bash
@@ -151,6 +170,52 @@ Use `--quiet` for exit-status-only checks, or `--output report.json` to save a
 non-quiet report. Baselines filter diagnostics; exclusions remove files from
 automatic selection and reference discovery.
 
+If you stage a deletion and recreate the file as an untracked file, `--diff`
+checks the replacement. `--staged` still treats that path as deleted during
+reference checks. When following symlinks, Git reports each selected path
+under its own name.
+
+Changes to skill reference Markdown trigger a skill batch, alongside any
+other selected components. Restore missing staged inputs or stage their
+deletion before linting. An empty selection publishes an empty report unless
+you use `--quiet`. It leaves the baseline untouched even with `--baseline-create`.
+
+## Protect inputs and baselines
+
+Choose report and baseline destinations separate from each other and from
+the files cclint reads, including configuration, schema extensions and
+reference dependencies such as plugin README files and rule imports.
+Report symlinks use the target resolved during preflight. Baseline writes
+refuse final symlinks. Avoid concurrent edits to output files while linting.
+A collision through a symlink or hardlink also
+stops publication. Quiet mode skips report output.
+
+An unreadable eligible component stops discovery. The formatter finishes
+selection before writing any files. Fix access or explicitly exclude files
+outside the intended scope. Failed reads and invalid configured extensions
+cannot be accepted into a baseline or hidden by an existing one.
+
+Bundled skill scans cover up to 200 eligible text files per skill and eight
+levels below the skill directory. Exceeding either limit or failing to read an
+eligible path stops publication. Optional directories may be absent.
+
+Each component is limited to 10 MiB. One invocation can retain up to 256 MiB
+of component source across its discovery indexes. This limit covers source
+contents only. A filtered run retains the requested types and their reference
+dependencies. It still checks the combined size of project context and
+unconditional rules by reading other memory files one at a time.
+
+Version 1.2 snapshots store one fingerprint per accepted occurrence. Adding
+a second identical issue leaves one new finding. Older binaries reject 1.2.
+Versions 1.0 and 1.1 remain readable with their original matching rules and
+one accepted occurrence per unique fingerprint. Previously hidden duplicates
+may now appear. Loading never upgrades a snapshot. Review the findings before
+using `--baseline-create` to write a new snapshot. Historical CUE entries with blank filenames
+cannot safely match a real file. Refresh those entries explicitly by selecting the
+affected files and using a dedicated `--baseline-path`, then review the snapshot.
+Explicit file, directory, and Git selections snapshot or filter only their selected
+results. Multi-type runs produce one report and one baseline operation.
+
 ## Verification
 
 - JSON report file exists after CI command
@@ -163,12 +228,3 @@ automatic selection and reference discovery.
 - [Setup](setup.md)
 - [Component type reference](reference/component-types.md)
 - [Rule reference](rules/README.md)
-
-Baseline snapshots created now use version 1.1 fingerprints. Version 1.0 snapshots
-still match legacy fingerprints for the same file and diagnostic source; loading a
-snapshot does not rewrite it. Legacy numeric over-suppression remains until you
-refresh with `cclint --baseline-create`. Historical CUE entries with blank filenames
-cannot safely match a real file. Refresh those entries explicitly by selecting the
-affected files and using a dedicated `--baseline-path`, then review the snapshot.
-Explicit file, directory, and Git selections snapshot or filter only their selected
-results. Multi-type runs produce one report and one baseline operation.

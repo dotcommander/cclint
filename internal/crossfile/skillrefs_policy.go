@@ -31,6 +31,12 @@ func (v *CrossFileValidator) validateSingleSkillRefs(root, relPath, contents str
 		if discovery.IsExcluded(relative, v.referencePolicy.Exclude) {
 			continue
 		}
+		// A staged deletion remains a mention even if an untracked copy
+		// exists on disk. Only configured exclusions suppress mentions.
+		if v.referencePolicy.DeletedReferences[relative] {
+			mentioned = append(mentioned, name)
+			continue
+		}
 		if _, err := os.Lstat(filepath.Join(root, relative)); err == nil && !selector.AllowsPath(relative) {
 			continue
 		}

@@ -17,6 +17,12 @@ import (
 //
 // It must be called after LoadSchemas and before any validation runs.
 func (v *Validator) LoadExtensions(rootPath string, exts map[string]any) error {
+	return v.LoadExtensionsWithObserver(rootPath, exts, nil)
+}
+
+// LoadExtensionsWithObserver records each resolved input at the point it is
+// opened, including extension lists and partially failed loads.
+func (v *Validator) LoadExtensionsWithObserver(rootPath string, exts map[string]any, observe func(string)) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
@@ -41,6 +47,9 @@ func (v *Validator) LoadExtensions(rootPath string, exts map[string]any) error {
 			return err
 		}
 		for _, path := range paths {
+			if observe != nil {
+				observe(path)
+			}
 			content, _, err := discovery.ReadRegularFileBounded(path, discovery.MaxComponentFileBytes)
 			if err != nil {
 				return fmt.Errorf("schemas.extensions[%q]: read extension file %s: %w", key, path, err)

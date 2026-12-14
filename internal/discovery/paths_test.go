@@ -1,8 +1,11 @@
 package discovery
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -62,12 +65,86 @@ func TestDiscoverPathsSkipsUnreadableFile(t *testing.T) {
 		t.Skip("permissions are not enforced on this filesystem")
 	}
 	fd := NewFileDiscovery(root, false)
-	paths, err := fd.DiscoverPathsOfTypes(map[FileType]bool{FileTypeCommand: true})
-	if err != nil || len(paths) != 0 {
-		t.Fatalf("metadata-only selection = %v, %v; want unreadable path omitted", paths, err)
+	for _, load := range []bool{false, true} {
+		_, err := fd.discoverWithRegistry([]FileTypeEntry{{Type: FileTypeCommand, Patterns: []string{"commands/**/*.md"}}}, load)
+		if err == nil || !strings.Contains(err.Error(), path) {
+			t.Fatalf("load=%v: expected error naming %s, got %v", load, path, err)
+		}
 	}
-	full, err := fd.DiscoverFilesOfTypes(map[FileType]bool{FileTypeCommand: true})
-	if err != nil || len(full) != 0 {
-		t.Fatalf("full discovery = %v, %v; want unreadable path omitted", full, err)
+	excluded := NewFileDiscovery(root, false).WithExclude([]string{"commands/unreadable.md"})
+	if files, err := excluded.DiscoverFilesOfTypes(map[FileType]bool{FileTypeCommand: true}); err != nil || len(files) != 0 {
+		t.Fatalf("excluded file: %v, %v", files, err)
+	}
+}
+
+func TestDiscoveryInputDisappearsDuringInspection(t *testing.T) {
+	for _, load := range []bool{false, true} {
+		t.Run(fmt.Sprintf("contents=%v", load), func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, "commands", "lost.md")
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("body"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			fd := NewFileDiscovery(root, false).WithInputObserver(func(observed string) {
+				if observed == path {
+					if err := os.Remove(path); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+			_, err := fd.discoverWithRegistry([]FileTypeEntry{{Type: FileTypeCommand, Patterns: []string{"commands/**/*.md"}}}, load)
+			if err == nil || !strings.Contains(err.Error(), path) {
+				t.Fatalf("expected path-bearing failure, got %v", err)
+			}
+		})
+	}
+}
+
+func TestSharedSourceBudgetAndTransientVisit(t *testing.T) {
+	roots := []string{t.TempDir(), t.TempDir()}
+	for _, root := range roots {
+		p := filepath.Join(root, "commands", "test.md")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("abcd"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	types := map[FileType]bool{FileTypeCommand: true}
+	budget := NewSourceBudget(8)
+	for _, root := range roots {
+		fd := NewFileDiscovery(root, false).WithSourceBudget(budget)
+		if err := fd.VisitFilesOfTypes(types, func(f File) error {
+			if f.Contents != "abcd" {
+				t.Errorf("contents = %q", f.Contents)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fd.DiscoverFilesOfTypes(types); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := budget.RetainedBytes(); got != 8 {
+		t.Fatalf("retained = %d, want 8", got)
+	}
+	_, err := NewFileDiscovery(roots[0], false).WithSourceBudget(budget).DiscoverFilesOfTypes(types)
+	if !errors.Is(err, ErrSourceBudget) {
+		t.Fatalf("expected budget error, got %v", err)
+	}
+	if got := budget.RetainedBytes(); got != 8 {
+		t.Fatalf("overflow charged bytes: %d", got)
+	}
+	short := NewSourceBudget(7)
+	if _, err := NewFileDiscovery(roots[0], false).WithSourceBudget(short).DiscoverFilesOfTypes(types); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewFileDiscovery(roots[1], false).WithSourceBudget(short).DiscoverFilesOfTypes(types); !errors.Is(err, ErrSourceBudget) {
+		t.Fatalf("one byte over: %v", err)
 	}
 }

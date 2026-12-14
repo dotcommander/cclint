@@ -720,14 +720,11 @@ func TestFindFilesByPattern_UnreadableFile(t *testing.T) {
 	defer func() { _ = os.Chmod(restrictedFile, 0644) }()
 
 	fd := NewFileDiscovery(tmpDir, false)
-	found, err := fd.findFilesByPattern([]string{".claude/agents/**/*.md"}, FileTypeAgent)
-	if err != nil {
-		t.Fatalf("findFilesByPattern() error = %v", err)
+	_, err := fd.findFilesByPattern([]string{".claude/agents/**/*.md"}, FileTypeAgent)
+	if err == nil || !strings.Contains(err.Error(), restrictedFile) {
+		t.Fatalf("expected path-bearing read error for %s, got %v", restrictedFile, err)
 	}
 
-	// Should skip unreadable file (not return error)
-	// The file will be skipped during os.ReadFile
-	t.Logf("Found %d files (unreadable file should be skipped)", len(found))
 }
 
 // TestDetectFileType_PatternError tests handling of invalid glob patterns
@@ -1852,21 +1849,11 @@ func TestFindFilesByPattern_ReadFileError(t *testing.T) {
 	defer func() { _ = os.Chmod(badFile, 0644) }()
 
 	fd := NewFileDiscovery(tmpDir, false)
-	found, err := fd.findFilesByPattern([]string{".claude/agents/**/*.md"}, FileTypeAgent)
-	if err != nil {
-		t.Fatalf("findFilesByPattern() error = %v", err)
+	_, err := fd.findFilesByPattern([]string{".claude/agents/**/*.md"}, FileTypeAgent)
+	if err == nil || !strings.Contains(err.Error(), badFile) {
+		t.Fatalf("expected path-bearing read error for %s, got %v", badFile, err)
 	}
 
-	// Should find only the readable file (unreadable files are skipped)
-	// The actual count depends on OS enforcement
-	t.Logf("Found %d files (unreadable file may be skipped)", len(found))
-
-	// Verify all found files have content
-	for _, f := range found {
-		if f.Contents == "" && strings.Contains(f.RelPath, "good") {
-			t.Error("Good file should have content")
-		}
-	}
 }
 
 // TestValidateFilePath_LargeFile tests validation of large files

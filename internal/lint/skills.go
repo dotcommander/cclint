@@ -52,10 +52,11 @@ func validateSkillBestPractices(filePath string, contents string, fmData map[str
 	if len(root) > 0 {
 		firstRoot = root[0]
 	}
-	return validateSkillBestPracticesWithExclude(filePath, contents, fmData, firstRoot, nil)
+	return NewSkillLinter(firstRoot).ValidateBestPractices(filePath, contents, fmData)
 }
 
-func validateSkillBestPracticesWithExclude(filePath string, contents string, fmData map[string]any, rootPath string, exclude []string) []cue.ValidationError {
+func (l *SkillLinter) validateBestPractices(filePath string, contents string, fmData map[string]any) []cue.ValidationError {
+	rootPath := l.RootPath
 	suggestions := validateBasicSkillFields(fmData, filePath, contents)
 	suggestions = append(suggestions, validateSkillContentSections(filePath, contents)...)
 	suggestions = append(suggestions, textutil.ValidateToolFieldName(fmData, filePath, contents, "skill")...)
@@ -64,7 +65,7 @@ func validateSkillBestPracticesWithExclude(filePath string, contents string, fmD
 	if rootPath != "" && !filepath.IsAbs(filePath) {
 		directoryPath = filepath.Join(rootPath, filePath)
 	}
-	directoryIssues := ValidateSkillDirectory(directoryPath, contents)
+	directoryIssues := l.validateSkillDirectory(directoryPath, contents)
 	if rootPath != "" {
 		for i := range directoryIssues {
 			if rel, err := filepath.Rel(rootPath, directoryIssues[i].File); err == nil {
@@ -73,7 +74,7 @@ func validateSkillBestPracticesWithExclude(filePath string, contents string, fmD
 		}
 	}
 	suggestions = append(suggestions, directoryIssues...)
-	suggestions = append(suggestions, validateSkillContentSecurityWithExclude(filePath, contents, directoryPath, rootPath, exclude)...)
+	suggestions = append(suggestions, l.scanSkillContent(filePath, contents, directoryPath)...)
 	return suggestions
 }
 

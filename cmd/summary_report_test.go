@@ -51,7 +51,7 @@ func TestSummaryRowAlignment(t *testing.T) {
 func TestPrintTopIssuesLabelPunctuation(t *testing.T) {
 	summary := &ComponentSummary{TopIssues: map[string]int{"Other issues": 3, "Missing description": 1}}
 	output := captureFile(t, os.Stdout, func() {
-		printTopIssues(summary, newPrintStyles())
+		printTopIssues(os.Stdout, summary, newPrintStyles())
 	})
 	if strings.Contains(output, ".:") {
 		t.Fatalf("double punctuation in TOP ISSUES labels: %q", output)

@@ -32,7 +32,7 @@ func TestOrchestratorDiscoverySnapshot(t *testing.T) {
 		wantWarnings   [2]int
 		wantFirstFiles int
 	}{
-		{"truncated_after_discovery", oversized, "", [2]int{1, 0}, 1},
+		{"truncated_after_discovery", oversized, "", [2]int{1, 0}, 0},
 		{"created_after_empty_discovery", "", oversized, [2]int{0, 1}, 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

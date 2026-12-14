@@ -69,7 +69,12 @@ func expandDirectoriesWithPolicy(paths []string, rootPath, typeOverride string, 
 			return nil, fmt.Errorf("cannot resolve directory %s: %w", p, err)
 		}
 
-		selector := discovery.NewFileDiscovery(detectionRoot, followSymlinks).WithExclude(exclude)
+		boundaryRoot := absDir
+		if rel, relErr := filepath.Rel(detectionRoot, absDir); relErr == nil && filepath.IsLocal(rel) {
+			boundaryRoot = detectionRoot
+		}
+
+		selector := discovery.NewFileDiscovery(boundaryRoot, followSymlinks).WithExclude(exclude)
 
 		// Pre-check: can the directory name itself hint at a component type?
 		dirHint := ""
@@ -87,13 +92,13 @@ func expandDirectoriesWithPolicy(paths []string, rootPath, typeOverride string, 
 			if absErr != nil {
 				return absErr
 			}
-			relToRoot, relErr := filepath.Rel(detectionRoot, absPath)
-			inRoot := relErr == nil && filepath.IsLocal(relToRoot)
+			relToBoundary, relErr := filepath.Rel(boundaryRoot, absPath)
+			inBoundary := relErr == nil && filepath.IsLocal(relToBoundary)
 			if d.IsDir() {
 				if path != absDir && strings.HasPrefix(d.Name(), ".") && d.Name() != ".claude" && d.Name() != ".claude-plugin" {
 					return fs.SkipDir
 				}
-				if inRoot && discovery.IsExcluded(filepath.ToSlash(relToRoot), exclude) {
+				if inBoundary && discovery.IsExcluded(filepath.ToSlash(relToBoundary), exclude) {
 					return fs.SkipDir
 				}
 				return nil
@@ -102,7 +107,17 @@ func expandDirectoriesWithPolicy(paths []string, rootPath, typeOverride string, 
 			if ext != ".md" && ext != ".json" {
 				return nil
 			}
-			if inRoot && !selector.AllowsPath(filepath.ToSlash(relToRoot)) {
+			if !followSymlinks && !d.Type().IsRegular() {
+				return nil
+			}
+			if !inBoundary {
+				return nil
+			}
+			allowed, checkErr := selector.CheckPath(filepath.ToSlash(relToBoundary))
+			if checkErr != nil {
+				return checkErr
+			}
+			if !allowed {
 				return nil
 			}
 			if typeOverride != "" {

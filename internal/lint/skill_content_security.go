@@ -91,14 +91,17 @@ const (
 	maxSkillContentFiles     = 200
 )
 
-func isSharedSkillContainer(skillDir string) bool {
+func (l *SkillLinter) isSharedSkillContainer(skillDir string) bool {
 	base := filepath.Base(skillDir)
 	if base == "skills" || base == ".claude" {
 		return true
 	}
 	for _, marker := range []string{".claude", "skills", "agents", "commands"} {
-		if info, err := os.Stat(filepath.Join(skillDir, marker)); err == nil && info.IsDir() {
+		path := filepath.Join(skillDir, marker)
+		if info, err := os.Stat(path); err == nil && info.IsDir() {
 			return true
+		} else if err != nil && !os.IsNotExist(err) && !l.skipSkillPath(path) {
+			l.reportScanError(path, err)
 		}
 	}
 	return false
@@ -117,22 +120,24 @@ func validateSkillContentSecurity(filePath, contents, directoryPath string, root
 }
 
 func validateSkillContentSecurityWithExclude(filePath, contents, directoryPath, root string, exclude []string) []cue.ValidationError {
+	l := &SkillLinter{RootPath: root, Exclude: exclude}
+	return l.scanSkillContent(filePath, contents, directoryPath)
+}
+
+func (l *SkillLinter) scanSkillContent(filePath, contents, directoryPath string) []cue.ValidationError {
 	absRoot := ""
-	if root != "" {
-		if a, err := filepath.Abs(root); err == nil {
-			absRoot = a
-		}
-	}
 	scanPath := directoryPath
-	if absRoot != "" && !filepath.IsAbs(scanPath) {
-		if a, err := filepath.Abs(scanPath); err == nil {
-			scanPath = a
-		}
+	if l.RootPath != "" {
+		var err error
+		absRoot, err = filepath.Abs(l.RootPath)
+		l.reportScanError(l.RootPath, err)
+		scanPath, err = filepath.Abs(directoryPath)
+		l.reportScanError(directoryPath, err)
 	}
 
 	scan := newSkillContentScan()
 	scan.scanFile(filePath, contents)
-	scan.scanSkillDirectory(filepath.Dir(scanPath), filepath.Clean(scanPath), absRoot, exclude)
+	l.scanSkillDirectory(filepath.Dir(scanPath), filepath.Clean(scanPath), scan)
 	issues := scan.issues()
 	if absRoot != "" {
 		for i := range issues {
@@ -208,64 +213,59 @@ func (s *skillContentScan) issues() []cue.ValidationError {
 	return out
 }
 
-// scanSkillDirectory walks the skill's bundled text files. WalkDir never
-// follows symlinks; unreadable, non-regular, and oversize files are skipped
-// silently.
-func (s *skillContentScan) scanSkillDirectory(skillDir, skipPath, absRoot string, exclude []string) {
-	if !filepath.IsAbs(skillDir) || isSharedSkillContainer(skillDir) {
-		return // no known root or shared container: only the SKILL.md body is available
-	}
-	if info, err := os.Stat(skillDir); err != nil || !info.IsDir() {
+// scanSkillDirectory never follows symlinks. Inspect the entries at the
+// depth boundary so an empty or entirely excluded directory is not truncation.
+func (l *SkillLinter) scanSkillDirectory(skillDir, skipPath string, scan *skillContentScan) {
+	if !filepath.IsAbs(skillDir) || l.isSharedSkillContainer(skillDir) {
 		return
 	}
+
 	scanned := 0
-	_ = filepath.WalkDir(skillDir, func(path string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(skillDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
+			l.reportScanError(path, err)
 			return nil
 		}
-		relToSkill, relErr := filepath.Rel(skillDir, path)
-		depth := 0
-		if relErr == nil && relToSkill != "." {
-			depth = strings.Count(filepath.ToSlash(relToSkill), "/") + 1
+		if path == skillDir {
+			return nil
 		}
 		if d.IsDir() {
-			if path != skillDir {
-				if strings.HasPrefix(d.Name(), ".") || excludedSkillContentDirs[d.Name()] || depth >= maxSkillContentWalkDepth {
-					return filepath.SkipDir
-				}
-				if absRoot != "" && len(exclude) > 0 {
-					if relRoot, err := filepath.Rel(absRoot, path); err == nil && filepath.IsLocal(relRoot) && discovery.IsExcluded(filepath.ToSlash(relRoot), exclude) {
-						return filepath.SkipDir
-					}
-				}
+			if strings.HasPrefix(d.Name(), ".") || excludedSkillContentDirs[d.Name()] || l.skipSkillPath(path) {
+				return filepath.SkipDir
+			}
+		} else if !d.Type().IsRegular() || path == skipPath ||
+			!skillContentExts[strings.ToLower(filepath.Ext(d.Name()))] || isTestOrFixtureBase(d.Name()) || l.skipSkillPath(path) {
+			return nil
+		}
+
+		rel, err := filepath.Rel(skillDir, path)
+		if err != nil {
+			return err
+		}
+		if strings.Count(filepath.ToSlash(rel), "/")+1 > maxSkillContentWalkDepth {
+			l.reportScanError(path, fmt.Errorf("bundled scan exceeds depth limit of %d", maxSkillContentWalkDepth))
+			if d.IsDir() {
+				return filepath.SkipDir
 			}
 			return nil
 		}
-		if depth > maxSkillContentWalkDepth {
+		if d.IsDir() {
 			return nil
-		}
-		if !d.Type().IsRegular() || filepath.Clean(path) == skipPath {
-			return nil
-		}
-		if !skillContentExts[strings.ToLower(filepath.Ext(d.Name()))] || isTestOrFixtureBase(d.Name()) {
-			return nil
-		}
-		if absRoot != "" && len(exclude) > 0 {
-			if relRoot, err := filepath.Rel(absRoot, path); err == nil && filepath.IsLocal(relRoot) && discovery.IsExcluded(filepath.ToSlash(relRoot), exclude) {
-				return nil
-			}
 		}
 		if scanned >= maxSkillContentFiles {
-			return fs.SkipAll
+			return fmt.Errorf("bundled scan exceeds limit of %d files at %s", maxSkillContentFiles, path)
 		}
 		scanned++
+		l.inputs.add(path)
 		data, _, err := discovery.ReadRegularFileBounded(path, discovery.MaxComponentFileBytes)
 		if err != nil {
+			l.reportScanError(path, err)
 			return nil
 		}
-		s.scanFile(path, string(data))
+		scan.scanFile(path, string(data))
 		return nil
 	})
+	l.reportScanError(skillDir, err)
 }
 
 // collectHiddenCharacters implements the hidden-characters rule: tag characters

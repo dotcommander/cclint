@@ -45,9 +45,19 @@ func newSingleFileLinterContext(req SingleFileRequest) (*SingleFileLinterContext
 	if req.RootPath != "" && !filepath.IsAbs(filePath) {
 		filePath = filepath.Join(req.RootPath, filePath)
 	}
+	logicalPath, err := filepath.Abs(filePath)
+	if err != nil {
+		return nil, fmt.Errorf("invalid path %q: %w", filePath, err)
+	}
+	if req.invocation != nil {
+		req.invocation.inputs.add(logicalPath)
+	}
 	absPath, err := discovery.ValidateFilePath(filePath)
 	if err != nil {
 		return nil, err
+	}
+	if req.invocation != nil {
+		req.invocation.inputs.add(absPath)
 	}
 
 	// Find project root if not provided
@@ -65,6 +75,22 @@ func newSingleFileLinterContext(req SingleFileRequest) (*SingleFileLinterContext
 		}
 	}
 
+	identityPath := absPath
+	if req.gitSelection {
+		rel, relErr := filepath.Rel(rootPath, logicalPath)
+		if relErr != nil || !filepath.IsLocal(rel) {
+			return nil, fmt.Errorf("selected path outside project root: %s", logicalPath)
+		}
+		allowed, checkErr := discovery.NewFileDiscovery(rootPath, req.invocation.policy.FollowSymlinks).WithExclude(req.Exclude).CheckPath(filepath.ToSlash(rel))
+		if checkErr != nil {
+			return nil, checkErr
+		}
+		if !allowed {
+			return nil, fmt.Errorf("selected path is excluded or outside project root: %s", logicalPath)
+		}
+		identityPath = logicalPath
+	}
+
 	// Determine file type
 	var fileType discovery.FileType
 	if req.TypeOverride != "" {
@@ -73,7 +99,7 @@ func newSingleFileLinterContext(req SingleFileRequest) (*SingleFileLinterContext
 			return nil, err
 		}
 	} else {
-		fileType, err = discovery.DetectFileType(absPath, rootPath)
+		fileType, err = discovery.DetectFileType(identityPath, rootPath)
 		if err != nil {
 			return nil, err
 		}
@@ -86,9 +112,9 @@ func newSingleFileLinterContext(req SingleFileRequest) (*SingleFileLinterContext
 	}
 
 	// Compute relative path for display
-	relPath, err := filepath.Rel(rootPath, absPath)
+	relPath, err := filepath.Rel(rootPath, identityPath)
 	if err != nil {
-		relPath = filepath.Base(absPath)
+		relPath = filepath.Base(identityPath)
 	}
 	relPath = filepath.ToSlash(relPath) // Normalize for display
 
@@ -110,12 +136,12 @@ func newSingleFileLinterContext(req SingleFileRequest) (*SingleFileLinterContext
 	case req.SkipSchemaValidation:
 		// Intentional skip: Go-based checks still run.
 	case req.invocation != nil:
-		var schemaErr error
-		validator, schemaErr = req.invocation.cueValidator(rootPath)
-		if req.invocation.extensionErr != nil {
-			return nil, fmt.Errorf("load schema extensions: %w", req.invocation.extensionErr)
+		schema := req.invocation.cueValidator(rootPath)
+		if schema.extensionErr != nil {
+			return nil, fmt.Errorf("load schema extensions: %w", schema.extensionErr)
 		}
-		if schemaErr != nil {
+		validator = schema.validator
+		if schemaErr := schema.schemaErr; schemaErr != nil {
 			warnings = append(warnings, cue.ValidationError{
 				File:     relPath,
 				Message:  fmt.Sprintf("CUE schemas not loaded, using Go validation: %v", schemaErr),

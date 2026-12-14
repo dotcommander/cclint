@@ -1,7 +1,6 @@
 package lint
 
 import (
-	"bufio"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,13 +18,21 @@ const (
 
 // CheckClaudeLocalGitignore checks if CLAUDE.local.md exists and is in .gitignore
 func CheckClaudeLocalGitignore(rootPath string) []cue.ValidationError {
+	issues, _ := checkClaudeLocalGitignore(rootPath, nil)
+	return issues
+}
+
+func checkClaudeLocalGitignore(rootPath string, inputs *runInputs) ([]cue.ValidationError, error) {
 	var errors []cue.ValidationError
 
 	localMdPath := filepath.Join(rootPath, "CLAUDE.local.md")
 	if _, err := os.Stat(localMdPath); os.IsNotExist(err) {
 		// CLAUDE.local.md doesn't exist, nothing to check
-		return nil
+		return nil, nil
+	} else if err != nil {
+		return nil, err
 	}
+	inputs.add(localMdPath)
 
 	// Check if it's in .gitignore
 	gitignorePath := filepath.Join(rootPath, ".gitignore")
@@ -37,11 +44,17 @@ func CheckClaudeLocalGitignore(rootPath string) []cue.ValidationError {
 			Severity: cue.SeverityWarning,
 			Source:   cue.SourceAnthropicDocs,
 		})
-		return errors
+		return errors, nil
+	} else if err != nil {
+		return nil, err
 	}
 
-	// Parse .gitignore and check if CLAUDE.local.md is covered
-	if !isInGitignore(gitignorePath, "CLAUDE.local.md") {
+	inputs.add(gitignorePath)
+	covered, err := readGitignore(gitignorePath, "CLAUDE.local.md")
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", gitignorePath, err)
+	}
+	if !covered {
 		errors = append(errors, cue.ValidationError{
 			File:     "CLAUDE.local.md",
 			Message:  "CLAUDE.local.md exists but is not in .gitignore - add 'CLAUDE.local.md' to .gitignore to prevent committing personal preferences",
@@ -50,23 +63,26 @@ func CheckClaudeLocalGitignore(rootPath string) []cue.ValidationError {
 		})
 	}
 
-	return errors
+	return errors, nil
 }
 
 // isInGitignore checks if a filename is covered by any pattern in .gitignore.
 // Evaluates each gitignore line as a glob pattern against the filename using
 // filepath.Match. Handles negation patterns (!) and leading slash stripping.
 func isInGitignore(gitignorePath, filename string) bool {
-	file, err := os.Open(gitignorePath)
+	matched, _ := readGitignore(gitignorePath, filename)
+	return matched
+}
+
+func readGitignore(gitignorePath, filename string) (bool, error) {
+	data, _, err := discovery.ReadRegularFileBounded(gitignorePath, discovery.MaxComponentFileBytes)
 	if err != nil {
-		return false
+		return false, err
 	}
-	defer func() { _ = file.Close() }()
 
 	matched := false
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+	for _, rawLine := range strings.Split(string(data), "\n") {
+		line := strings.TrimSpace(rawLine)
 
 		// Skip comments and empty lines
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -91,7 +107,7 @@ func isInGitignore(gitignorePath, filename string) bool {
 		}
 	}
 
-	return matched
+	return matched, nil
 }
 
 // matchGitignorePattern evaluates a gitignore-style pattern against a filename.
@@ -107,42 +123,65 @@ func matchGitignorePattern(pattern, filename string) bool {
 
 // CheckCombinedMemorySize checks if total CLAUDE.md + always-loaded rules size exceeds threshold.
 // Rules with paths: frontmatter are conditionally loaded and don't count toward the threshold.
-func CheckCombinedMemorySize(rootPath string, files []discovery.File) []cue.ValidationError {
-	var errors []cue.ValidationError
+func CheckCombinedMemorySize(_ string, files []discovery.File) []cue.ValidationError {
+	var sizes memorySizes
+	for _, file := range files {
+		sizes.add(file)
+	}
+	return sizes.issues()
+}
 
-	var alwaysLoadedSize int64
-	var conditionalSize int64
-
-	// Sum up context files (CLAUDE.md) - always loaded
-	for _, f := range files {
-		if f.Type == discovery.FileTypeContext {
-			alwaysLoadedSize += int64(len(f.Contents))
+// combinedMemoryIssues reuses retained contents and visits only missing types.
+func combinedMemoryIssues(fd *discovery.FileDiscovery, files []discovery.File, retained map[discovery.FileType]bool) ([]cue.ValidationError, error) {
+	var sizes memorySizes
+	for _, file := range files {
+		sizes.add(file)
+	}
+	missing := make(map[discovery.FileType]bool)
+	for _, fileType := range []discovery.FileType{discovery.FileTypeContext, discovery.FileTypeRule} {
+		if retained != nil && !retained[fileType] {
+			missing[fileType] = true
 		}
 	}
-
-	// Sum up rule files, separating always-loaded from conditional
-	for _, f := range files {
-		if f.Type == discovery.FileTypeRule {
-			if ruleHasPathsConstraint(f.Contents) {
-				conditionalSize += int64(len(f.Contents))
-			} else {
-				alwaysLoadedSize += int64(len(f.Contents))
-			}
+	if len(missing) > 0 {
+		if err := fd.VisitFilesOfTypes(missing, func(file discovery.File) error {
+			sizes.add(file)
+			return nil
+		}); err != nil {
+			return nil, err
 		}
 	}
+	return sizes.issues(), nil
+}
 
-	// Check threshold (20KB) - only for always-loaded content
-	thresholdBytes := int64(CombinedMemorySizeWarningKB * 1024)
-	if alwaysLoadedSize > thresholdBytes {
-		errors = append(errors, cue.ValidationError{
-			File:     ".claude/",
-			Message:  formatSizeWarning(alwaysLoadedSize, conditionalSize, thresholdBytes),
-			Severity: cue.SeverityWarning,
-			Source:   cue.SourceCClintObserve,
-		})
+type memorySizes struct {
+	always, conditional int64
+}
+
+func (sizes *memorySizes) add(file discovery.File) {
+	switch file.Type {
+	case discovery.FileTypeContext:
+		sizes.always += int64(len(file.Contents))
+	case discovery.FileTypeRule:
+		if ruleHasPathsConstraint(file.Contents) {
+			sizes.conditional += int64(len(file.Contents))
+		} else {
+			sizes.always += int64(len(file.Contents))
+		}
 	}
+}
 
-	return errors
+func (sizes memorySizes) issues() []cue.ValidationError {
+	threshold := int64(CombinedMemorySizeWarningKB * 1024)
+	if sizes.always <= threshold {
+		return nil
+	}
+	return []cue.ValidationError{{
+		File:     ".claude/",
+		Message:  formatSizeWarning(sizes.always, sizes.conditional, threshold),
+		Severity: cue.SeverityWarning,
+		Source:   cue.SourceCClintObserve,
+	}}
 }
 
 // ruleHasPathsConstraint checks if a rule file has paths: frontmatter,

@@ -1,8 +1,11 @@
 package lint
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/dotcommander/cclint/internal/discovery"
@@ -303,5 +306,67 @@ func TestFormatSizeWarning(t *testing.T) {
 func TestCombinedMemorySizeWarningKB(t *testing.T) {
 	if CombinedMemorySizeWarningKB != 20 {
 		t.Errorf("CombinedMemorySizeWarningKB = %d, want 20", CombinedMemorySizeWarningKB)
+	}
+}
+
+func TestIsInGitignoreRejectsOversizedAndNonRegular(t *testing.T) {
+	t.Parallel()
+
+	t.Run("oversized gitignore", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		gitignorePath := filepath.Join(dir, ".gitignore")
+		oversized := append([]byte("CLAUDE.local.md\n"), bytes.Repeat([]byte("a"), int(discovery.MaxComponentFileBytes))...)
+		if err := os.WriteFile(gitignorePath, oversized, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if isInGitignore(gitignorePath, "CLAUDE.local.md") {
+			t.Fatal("expected oversized .gitignore to return false")
+		}
+	})
+
+	t.Run("symlink to /dev/zero", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("symlink to /dev/zero skipped on Windows")
+		}
+		t.Parallel()
+		dir := t.TempDir()
+		gitignorePath := filepath.Join(dir, ".gitignore")
+		if err := os.Symlink("/dev/zero", gitignorePath); err != nil {
+			t.Fatal(err)
+		}
+		if isInGitignore(gitignorePath, "CLAUDE.local.md") {
+			t.Fatal("expected symlink to /dev/zero to return false")
+		}
+	})
+}
+
+func TestCombinedMemoryIssuesMixedRetainedAndStreamed(t *testing.T) {
+	root := t.TempDir()
+	context := strings.Repeat("c", 12*1024)
+	local := strings.Repeat("l", 2*1024)
+	global := strings.Repeat("g", 9*1024)
+	conditional := "---\npaths: ['*.go']\n---\n" + strings.Repeat("p", 1024)
+	for path, content := range map[string]string{"CLAUDE.md": context, "CLAUDE.local.md": local, ".claude/rules/global.md": global, ".claude/rules/conditional.md": conditional} {
+		full := filepath.Join(root, path)
+		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fd := discovery.NewFileDiscovery(root, false)
+	files, err := fd.DiscoverFilesOfTypes(map[discovery.FileType]bool{discovery.FileTypeContext: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	issues, err := combinedMemoryIssues(fd, files, map[discovery.FileType]bool{discovery.FileTypeContext: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := formatSizeWarning(int64(len(context)+len(local)+len(global)), int64(len(conditional)), CombinedMemorySizeWarningKB*1024)
+	if len(issues) != 1 || issues[0].Message != want {
+		t.Fatalf("issues = %+v, want %q", issues, want)
 	}
 }

@@ -63,6 +63,7 @@ func TestMultiTypeOneReportAndExit(t *testing.T) {
 	}
 }
 func TestSelectedFileBaselineLifecycle(t *testing.T) {
+	t.Run("operational failures", testSelectedFailureLifecycle)
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, "agents"), 0700); err != nil {
 		t.Fatal(err)

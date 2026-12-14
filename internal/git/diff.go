@@ -39,17 +39,6 @@ func gitCommand(rootPath string, args ...string) (context.Context, *exec.Cmd, co
 	return ctx, cmd, cancel
 }
 
-func runGitOutput(rootPath string, args ...string) (stdout, stderr []byte, ctxErr, err error) {
-	ctx, cmd, cancel := gitCommand(rootPath, args...)
-	defer cancel()
-
-	var outBuf, errBuf bytes.Buffer
-	cmd.Stdout = &outBuf
-	cmd.Stderr = &errBuf
-	err = cmd.Run()
-	return outBuf.Bytes(), errBuf.Bytes(), ctx.Err(), err
-}
-
 // gitTimeoutError annotates an exec error with the configured deadline when
 // the context was cancelled, so callers get an actionable message instead of
 // the opaque "signal: killed".
@@ -72,14 +61,18 @@ func gitTimeoutError(op string, ctxErr, err error, stderr []byte) error {
 // Returns empty slice if not in a git repository.
 func GetStagedFiles(rootPath string) ([]string, error) {
 	changes, err := GetStagedChanges(rootPath)
+	if errors.Is(err, ErrNotGitRepo) {
+		return nil, nil
+	}
 	return changes.Files, err
 }
 
 // FileChanges contains lintable changed files and deletion metadata that can
 // require project-wide validation even when no changed file remains to lint.
 type FileChanges struct {
-	Files        []string
-	DeletedFiles []string
+	Files            []string
+	DeletedFiles     []string
+	UnavailableFiles []string // repository-relative non-deletions missing from the worktree
 }
 
 // HasRelevantDeletion reports whether the selected Git tree deletes at least
@@ -89,16 +82,16 @@ func (c FileChanges) HasRelevantDeletion() bool { return len(c.DeletedFiles) > 0
 // GetStagedChanges returns staged lintable files and whether a relevant
 // component was deleted.
 func GetStagedChanges(rootPath string) (FileChanges, error) {
-	if !IsGitRepo(rootPath) {
-		return FileChanges{}, nil
-	}
-	var err error
-	rootPath, err = RepositoryRoot(rootPath)
+	rootPath, err := RepositoryRoot(rootPath)
 	if err != nil {
 		return FileChanges{}, err
 	}
 
-	// Get staged files relative to git root
+	return StagedAtRoot(rootPath)
+}
+
+// StagedAtRoot reads staged changes using the previously resolved repository root.
+func StagedAtRoot(rootPath string) (FileChanges, error) {
 	stdout, stderr, ctxErr, err := runGitOutput(rootPath, "diff", "--name-status", "-z", "--no-renames", "--staged")
 	if err != nil {
 		return FileChanges{}, gitTimeoutError("diff --staged", ctxErr, err, stderr)
@@ -112,25 +105,30 @@ func GetStagedChanges(rootPath string) (FileChanges, error) {
 // Returns empty slice if not in a git repository.
 func GetChangedFiles(rootPath string) ([]string, error) {
 	changes, err := GetChangedFileChanges(rootPath)
+	if errors.Is(err, ErrNotGitRepo) {
+		return nil, nil
+	}
 	return changes.Files, err
 }
 
 // GetChangedFileChanges returns all uncommitted lintable files and whether a
 // relevant tracked component was deleted.
 func GetChangedFileChanges(rootPath string) (FileChanges, error) {
-	if !IsGitRepo(rootPath) {
-		return FileChanges{}, nil
-	}
-	var err error
-	rootPath, err = RepositoryRoot(rootPath)
+	rootPath, err := RepositoryRoot(rootPath)
 	if err != nil {
 		return FileChanges{}, err
 	}
 
-	// Check if there are any commits
-	_, checkStderr, checkCtxErr, checkErr := runGitOutput(rootPath, "rev-parse", "HEAD")
+	return ChangedAtRoot(rootPath)
+}
+
+// ChangedAtRoot reads working-tree changes using the previously resolved repository root.
+func ChangedAtRoot(rootPath string) (FileChanges, error) {
+	// Only a quiet verification miss indicates an unborn HEAD.
+	_, checkStderr, checkCtxErr, checkErr := runGitOutput(rootPath, "rev-parse", "--verify", "--quiet", "HEAD")
 	if checkErr != nil {
-		if errors.Is(checkCtxErr, context.DeadlineExceeded) || errors.Is(checkErr, context.DeadlineExceeded) {
+		var exit *exec.ExitError
+		if checkCtxErr != nil || !errors.As(checkErr, &exit) || exit.ExitCode() != 1 || len(checkStderr) != 0 {
 			return FileChanges{}, gitTimeoutError("rev-parse HEAD", checkCtxErr, checkErr, checkStderr)
 		}
 		// No commits yet: preserve staged addition status against the empty tree,
@@ -147,7 +145,7 @@ func GetChangedFileChanges(rootPath string) (FileChanges, error) {
 		if err != nil {
 			return FileChanges{}, err
 		}
-		changes.Files = append(changes.Files, untracked...)
+		changes = reconcileUntracked(changes, untracked, rootPath)
 		return changes, nil
 	}
 
@@ -166,8 +164,42 @@ func GetChangedFileChanges(rootPath string) (FileChanges, error) {
 	if err != nil {
 		return FileChanges{}, err
 	}
-	changes.Files = append(changes.Files, untracked...)
+	changes = reconcileUntracked(changes, untracked, rootPath)
 	return changes, nil
+}
+
+// A worktree replacement of a deleted tracked path is an untracked file in
+// Git's index, but is present for --diff and must not be excluded as deleted.
+func reconcileUntracked(changes FileChanges, untracked []string, root string) FileChanges {
+	key := func(path string) string {
+		if filepath.IsAbs(path) {
+			if rel, err := filepath.Rel(root, path); err == nil {
+				path = rel
+			}
+		}
+		return filepath.ToSlash(filepath.Clean(path))
+	}
+	seen := make(map[string]bool, len(changes.Files)+len(untracked))
+	for _, path := range changes.Files {
+		seen[key(path)] = true
+	}
+	replacements := make(map[string]bool, len(untracked))
+	for _, path := range untracked {
+		name := key(path)
+		replacements[name] = true
+		if !seen[name] {
+			changes.Files = append(changes.Files, path)
+			seen[name] = true
+		}
+	}
+	deleted := changes.DeletedFiles[:0]
+	for _, path := range changes.DeletedFiles {
+		if !replacements[key(path)] {
+			deleted = append(deleted, path)
+		}
+	}
+	changes.DeletedFiles = deleted
+	return changes
 }
 
 // RepositoryRoot resolves the working-tree top level from any descendant.
@@ -176,15 +208,16 @@ func RepositoryRoot(path string) (string, error) {
 	if err != nil {
 		return "", gitTimeoutError("rev-parse --show-toplevel", ctxErr, err, stderr)
 	}
-	return filepath.Clean(strings.TrimSpace(string(stdout))), nil
+	root := strings.TrimSuffix(string(stdout), "\n")
+	if root == "" {
+		return "", errors.New("git rev-parse --show-toplevel returned an empty root")
+	}
+	return filepath.Clean(root), nil
 }
 
 // IsGitRepo checks if the given directory is within a git repository.
 func IsGitRepo(rootPath string) bool {
-	_, cmd, cancel := gitCommand(rootPath, "rev-parse", "--git-dir")
-	defer cancel()
-	cmd.Stderr = nil // Suppress error output
-	err := cmd.Run()
+	_, _, _, err := runGitOutput(rootPath, "rev-parse", "--git-dir")
 	return err == nil
 }
 
@@ -228,7 +261,9 @@ func parseNameStatusChanges(output []byte, rootPath string) (FileChanges, error)
 		absPath := filepath.Join(rootPath, relPath)
 		if _, err := os.Stat(absPath); err == nil {
 			changes.Files = append(changes.Files, absPath)
-		} else if !os.IsNotExist(err) {
+		} else if os.IsNotExist(err) {
+			changes.UnavailableFiles = append(changes.UnavailableFiles, filepath.ToSlash(relPath))
+		} else {
 			return FileChanges{}, fmt.Errorf("stat changed file %s: %w", relPath, err)
 		}
 	}

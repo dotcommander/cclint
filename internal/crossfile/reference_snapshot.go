@@ -1,5 +1,11 @@
 package crossfile
 
+import (
+	"strings"
+
+	"github.com/dotcommander/cclint/internal/discovery"
+)
+
 // referenceSnapshot holds only parsed trigger tables, not file contents. It is
 // owned by one batch invocation; standalone validators never retain it.
 type referenceSnapshot struct {
@@ -32,19 +38,35 @@ func (v *CrossFileValidator) referenceEntries(root string) ([]referenceEntry, er
 
 func (v *CrossFileValidator) readReferenceEntries(root string) ([]referenceEntry, error) {
 	var entries []referenceEntry
-	files, err := v.referenceDiscoverer(root).DiscoverFilesWithRegistry(referenceRegistry())
+	err := v.referenceDiscoverer(root).VisitFilesWithRegistry(referenceRegistry(), func(file discovery.File) error {
+		if !IsTriggerMap(file.Contents) {
+			return nil
+		}
+		entry := referenceEntry{
+			refs:     ParseTriggerTable(file.RelPath, file.Contents),
+			mappings: ParseTriggerMappings(file.RelPath, file.Contents),
+		}
+		// Parsed substrings must not pin the entire transient source.
+		for i := range entry.refs {
+			entry.refs[i].RefName = strings.Clone(entry.refs[i].RefName)
+		}
+		for i := range entry.mappings {
+			m := &entry.mappings[i]
+			m.Keyword, m.Target = strings.Clone(m.Keyword), strings.Clone(m.Target)
+		}
+		entries = append(entries, entry)
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	for _, file := range files {
-		relPath, contents := file.RelPath, file.Contents
-		if !IsTriggerMap(contents) {
-			continue
-		}
-		entries = append(entries, referenceEntry{
-			refs:     ParseTriggerTable(relPath, contents),
-			mappings: ParseTriggerMappings(relPath, contents),
-		})
-	}
 	return entries, nil
+}
+
+// ReferenceSnapshotError reports an incomplete batch reference scan.
+func (v *CrossFileValidator) ReferenceSnapshotError() error {
+	if v.referenceSnapshot == nil {
+		return nil
+	}
+	return v.referenceSnapshot.err
 }

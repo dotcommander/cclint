@@ -3,14 +3,12 @@ package output
 import (
 	"fmt"
 	"io"
-	"os"
 	"time"
 
 	"charm.land/lipgloss/v2"
 	"github.com/dotcommander/cclint/internal/cue"
 	"github.com/dotcommander/cclint/internal/lint"
 	"github.com/dotcommander/cclint/internal/textutil"
-	"golang.org/x/term"
 )
 
 // ConsoleFormatter formats output for console display
@@ -34,19 +32,12 @@ func NewConsoleFormatter(quiet, verbose, showScores, showImprovements bool) *Con
 	}
 }
 
-func (f *ConsoleFormatter) outputWriter() io.Writer {
-	if f.writer != nil {
-		return f.writer
-	}
-	return os.Stdout
-}
-
 // Format formats the lint summary for console output
-func (f *ConsoleFormatter) Format(summary *lint.LintSummary) error {
+func (f ConsoleFormatter) Format(summary *lint.LintSummary) error {
 	// Lip Gloss v2 renders ANSI regardless of the destination; keep piped output plain.
-	requestedColor := f.colorize
-	f.colorize = requestedColor && f.isTTY()
-	defer func() { f.colorize = requestedColor }()
+	w := NewCheckedWriter(f.writer)
+	f.colorize = f.colorize && w.isTTY()
+	f.writer = w
 	if f.quiet {
 		// Only show exit code in quiet mode
 		return nil
@@ -61,7 +52,7 @@ func (f *ConsoleFormatter) Format(summary *lint.LintSummary) error {
 	// Show conclusion
 	f.printConclusion(summary)
 
-	return nil
+	return w.Err()
 }
 
 // printFileResults prints results for each file
@@ -92,7 +83,7 @@ func (f *ConsoleFormatter) printFileHeader(result *lint.LintResult, fileIssues [
 	fileStyle := f.getFileStyle(fileIssues)
 	scoreStr := f.formatScoreString(result)
 
-	fmt.Fprintf(f.outputWriter(), "%s %s%s\n", fileStyle.Render(status), result.File, scoreStr)
+	fmt.Fprintf(f.writer, "%s %s%s\n", fileStyle.Render(status), result.File, scoreStr)
 }
 
 // getFileStatus returns the status icon for a file result.
@@ -166,8 +157,8 @@ func (f *ConsoleFormatter) printScoreDetails(result *lint.LintResult) {
 		return
 	}
 
-	fmt.Fprintf(f.outputWriter(), "    Score: %d/100 (%s)\n", result.Quality.Overall, result.Quality.Tier)
-	fmt.Fprintf(f.outputWriter(), "      Structural: %d/40  Practices: %d/40  Composition: %d/10  Documentation: %d/10\n",
+	fmt.Fprintf(f.writer, "    Score: %d/100 (%s)\n", result.Quality.Overall, result.Quality.Tier)
+	fmt.Fprintf(f.writer, "      Structural: %d/40  Practices: %d/40  Composition: %d/10  Documentation: %d/10\n",
 		result.Quality.Structural, result.Quality.Practices, result.Quality.Composition, result.Quality.Documentation)
 }
 
@@ -184,7 +175,7 @@ func (f *ConsoleFormatter) printImprovements(result *lint.LintResult) {
 		ptsStyle = ptsStyle.Foreground(lipgloss.Color("10")) // green
 	}
 
-	fmt.Fprintf(f.outputWriter(), "    %s\n", impStyle.Render("Improvements:"))
+	fmt.Fprintf(f.writer, "    %s\n", impStyle.Render("Improvements:"))
 	for _, imp := range result.Improvements {
 		f.printImprovement(imp, ptsStyle)
 	}
@@ -196,7 +187,7 @@ func (f *ConsoleFormatter) printImprovement(imp textutil.ImprovementRecommendati
 	if imp.Line > 0 {
 		lineRef = fmt.Sprintf(" (line %d)", imp.Line)
 	}
-	fmt.Fprintf(f.outputWriter(), "      %s %s%s\n",
+	fmt.Fprintf(f.writer, "      %s %s%s\n",
 		ptsStyle.Render(fmt.Sprintf("+%d pts:", imp.PointValue)),
 		imp.Description,
 		lineRef)
@@ -247,9 +238,9 @@ func (f *ConsoleFormatter) printValidationError(err cue.ValidationError, severit
 	}
 
 	if err.Line > 0 {
-		fmt.Fprintf(f.outputWriter(), "%s%s:%d: %s%s\n", prefix, style.Render(err.File), err.Line, err.Message, sourceTag)
+		fmt.Fprintf(f.writer, "%s%s:%d: %s%s\n", prefix, style.Render(err.File), err.Line, err.Message, sourceTag)
 	} else {
-		fmt.Fprintf(f.outputWriter(), "%s%s: %s%s\n", prefix, style.Render(err.File), err.Message, sourceTag)
+		fmt.Fprintf(f.writer, "%s%s: %s%s\n", prefix, style.Render(err.File), err.Message, sourceTag)
 	}
 }
 
@@ -270,12 +261,12 @@ func (f *ConsoleFormatter) printSummary(summary *lint.LintSummary) {
 
 	duration := time.Since(summary.StartTime)
 	if f.verbose {
-		fmt.Fprintf(f.outputWriter(), "\n%d/%d passed, %d errors, %d warnings, %d suggestions (%v)\n",
+		fmt.Fprintf(f.writer, "\n%d/%d passed, %d errors, %d warnings, %d suggestions (%v)\n",
 			summary.SuccessfulFiles, summary.TotalFiles,
 			summary.TotalErrors, summary.TotalWarnings, summary.TotalSuggestions,
 			duration.Round(time.Millisecond))
 	} else {
-		fmt.Fprintf(f.outputWriter(), "\n%d/%d passed, %d errors, %d warnings (%v)\n",
+		fmt.Fprintf(f.writer, "\n%d/%d passed, %d errors, %d warnings (%v)\n",
 			summary.SuccessfulFiles, summary.TotalFiles,
 			summary.TotalErrors, summary.TotalWarnings,
 			duration.Round(time.Millisecond))
@@ -303,28 +294,16 @@ func (f *ConsoleFormatter) printConclusion(summary *lint.LintSummary) {
 		perfectSuccess := summary.TotalErrors == 0 && summary.TotalWarnings == 0 && summary.TotalSuggestions == 0
 
 		switch {
-		case f.colorize && perfectSuccess && f.isTTY():
-			f.printCelebration(msg)
+		case f.colorize && perfectSuccess:
+			printCelebration(f.writer, msg)
 		case f.colorize:
 			style := lipgloss.NewStyle().Foreground(lipgloss.Color("10"))
-			fmt.Fprintf(f.outputWriter(), "%s\n", style.Render(msg))
+			fmt.Fprintf(f.writer, "%s\n", style.Render(msg))
 		default:
-			fmt.Fprintln(f.outputWriter(), msg)
+			fmt.Fprintln(f.writer, msg)
 		}
 	}
 
 	// Add blank line after each component group for better readability
-	fmt.Fprintln(f.outputWriter())
-}
-
-// isTTY returns true if stdout is a terminal
-func (f *ConsoleFormatter) isTTY() bool {
-	file, ok := f.outputWriter().(*os.File)
-	return ok && term.IsTerminal(int(file.Fd()))
-}
-
-// printCelebration shows a sparkle animation for perfect success.
-// Delegates to the package-level helper to avoid code duplication.
-func (f *ConsoleFormatter) printCelebration(msg string) {
-	printCelebration(msg)
+	fmt.Fprintln(f.writer)
 }

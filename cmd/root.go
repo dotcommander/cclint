@@ -101,7 +101,7 @@ func runLintWithConfig(cfg *config.Config, opts executionOptions) error {
 		return err
 	}
 
-	err = reportLintOutcome(cfg, opts, fullLintOutcome(result), func() error {
+	err = reportLintOutcome(cfg, opts, result, func() error {
 		return formatFullRunOutput(cfg, result)
 	})
 	if err != nil {
@@ -199,8 +199,8 @@ func runSingleFileLint(opts executionOptions, cmd *lintCommand, files []string) 
 	if err != nil {
 		return err
 	}
-	if err := reportLintOutcome(cfg, opts, fullLintOutcome(result), func() error {
-		return formatSummaryOutput(cfg, summary)
+	if err := reportLintOutcome(cfg, opts, result, func() error {
+		return formatSummaryOutput(cfg, summary, result)
 	}); err != nil {
 		return fmt.Errorf("error formatting output: %w", err)
 	}

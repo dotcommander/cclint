@@ -124,8 +124,13 @@ func (v *CrossFileValidator) hasUserAgentFile(agentName string) bool {
 		filepath.IsAbs(agentName) || strings.ContainsAny(agentName, "/\\") {
 		return false
 	}
-	info, err := os.Stat(filepath.Join(v.userScopeAgentDir, agentName+".md"))
-	return err == nil && info.Mode().IsRegular()
+	path := filepath.Join(v.userScopeAgentDir, agentName+".md")
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	v.observeInput(path)
+	return true
 }
 
 // cleanAgentRef normalizes a Task() regex match group into a bare agent name,

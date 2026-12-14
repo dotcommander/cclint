@@ -194,28 +194,53 @@ func normalizeFrontmatter(yamlContent string, priorityFields []string) (string, 
 	return strings.TrimSuffix(buf.String(), "\n"), nil
 }
 
-// normalizeMarkdown normalizes markdown body content.
-// hasFrontmatter indicates if this body follows frontmatter.
+// Only normalize the separator and final newline. Spaces and tabs can be
+// hard breaks or literal data even when a line looks like ordinary prose.
 func normalizeMarkdown(body string, hasFrontmatter bool) string {
-	// Trim trailing whitespace from each line
-	lines := strings.Split(body, "\n")
-	for i, line := range lines {
-		lines[i] = strings.TrimRight(line, " \t")
-	}
-
-	// Join lines
-	result := strings.Join(lines, "\n")
-
 	if hasFrontmatter {
-		// Ensure exactly one blank line after frontmatter
-		result = strings.TrimLeft(result, "\n")
-		result = "\n\n" + result
+		body = "\n\n" + strings.TrimLeft(body, "\n")
 	}
+	if strings.HasSuffix(body, "\n\n") && endsInVerbatimBlock(body) {
+		return body
+	}
+	return strings.TrimRight(body, "\n") + "\n"
+}
 
-	// Ensure file ends with exactly one newline
-	result = strings.TrimRight(result, "\n") + "\n"
-
-	return result
+// Blank lines at EOF are part of an unclosed code fence or raw HTML block.
+// Be conservative about indentation, since a fence may be nested in a list.
+func endsInVerbatimBlock(body string) bool {
+	var fence, closingTag string
+	for line := range strings.SplitSeq(body, "\n") {
+		line = strings.Trim(line, " \t\r")
+		switch {
+		case fence != "":
+			if strings.HasPrefix(line, fence) && strings.Trim(line, fence[:1]) == "" {
+				fence = ""
+			}
+		case closingTag != "":
+			if strings.Contains(strings.ToLower(line), closingTag) {
+				closingTag = ""
+			}
+		case strings.HasPrefix(line, "```"), strings.HasPrefix(line, "~~~"):
+			rest := strings.TrimLeft(line, line[:1])
+			if line[0] != '`' || !strings.Contains(rest, "`") {
+				fence = line[:len(line)-len(rest)]
+			}
+		case strings.HasPrefix(line, "<"):
+			line = strings.ToLower(line)
+			end := strings.IndexAny(line, " \t>")
+			if end < 0 {
+				end = len(line)
+			}
+			switch tag := line[1:end]; tag {
+			case "pre", "textarea", "script", "style":
+				if !strings.Contains(line, "</"+tag+">") {
+					closingTag = "</" + tag + ">"
+				}
+			}
+		}
+	}
+	return fence != "" || closingTag != ""
 }
 
 // formatComponent formats a component file with the given priority field ordering.

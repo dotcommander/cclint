@@ -8,15 +8,15 @@ import (
 	"github.com/dotcommander/cclint/internal/discovery"
 )
 
-// singleFileInvocation owns only resources reused during one LintFiles call.
-// LintSingleFile and NewSingleFileLinterContext retain their independent state.
+// singleFileInvocation owns resources for one selected lint run.
 type singleFileInvocation struct {
+	inputs    *runInputs
 	policy    crossfile.ReferencePolicy
 	validator *cue.Validator
 	// schemaErr is a soft LoadSchemas failure (per-file warning); extensionErr
 	// is fatal (extension files fail the run with the file named).
 	schemaErr        error
-	extensionErr     error
+	extended         map[string]selectedSchema
 	schemaInit       bool
 	skipSchema       bool
 	schemaExtensions map[string]any
@@ -28,22 +28,39 @@ type crossFileIndex struct {
 	err       error
 }
 
-// cueValidator returns the shared validator, nil when schema validation is
-// skipped. The returned error is the soft schema-load failure; extension load
-// failures are stored separately and fail the run via extensionErr.
-func (run *singleFileInvocation) cueValidator(rootPath string) (*cue.Validator, error) {
+type selectedSchema struct {
+	validator    *cue.Validator
+	schemaErr    error
+	extensionErr error
+}
+
+// Embedded schemas can be shared across roots. Extensions mutate the validator
+// and resolve relative to the selected file's absolute project root.
+func (run *singleFileInvocation) cueValidator(rootPath string) selectedSchema {
 	if run.skipSchema {
-		return nil, nil
+		return selectedSchema{}
 	}
-	if !run.schemaInit {
-		run.schemaInit = true
-		run.validator = cue.NewValidator()
-		run.schemaErr = run.validator.LoadSchemas()
-		if run.schemaErr == nil && len(run.schemaExtensions) > 0 {
-			run.extensionErr = run.validator.LoadExtensions(rootPath, run.schemaExtensions)
+	if len(run.schemaExtensions) == 0 {
+		if !run.schemaInit {
+			run.schemaInit = true
+			run.validator = cue.NewValidator()
+			run.schemaErr = run.validator.LoadSchemas()
 		}
+		return selectedSchema{validator: run.validator, schemaErr: run.schemaErr}
 	}
-	return run.validator, run.schemaErr
+	if schema, ok := run.extended[rootPath]; ok {
+		return schema
+	}
+	schema := selectedSchema{validator: cue.NewValidator()}
+	schema.schemaErr = schema.validator.LoadSchemas()
+	if schema.schemaErr == nil {
+		schema.extensionErr = schema.validator.LoadExtensionsWithObserver(rootPath, run.schemaExtensions, run.inputs.add)
+	}
+	if run.extended == nil {
+		run.extended = make(map[string]selectedSchema)
+	}
+	run.extended[rootPath] = schema
+	return schema
 }
 
 func (run *singleFileInvocation) crossFileValidator(rootPath string) (*crossfile.CrossFileValidator, error) {
@@ -55,9 +72,13 @@ func (run *singleFileInvocation) crossFileValidator(rootPath string) (*crossfile
 		return index.validator, index.err
 	}
 
-	files, err := discovery.NewFileDiscovery(root, run.policy.FollowSymlinks).WithExclude(run.policy.Exclude).DiscoverFiles()
+	if run.inputs == nil {
+		run.inputs = LinterOptions{}.inputsOrDefault()
+	}
+	fd := discovery.NewFileDiscovery(root, run.policy.FollowSymlinks).WithExclude(run.policy.Exclude).WithOmittedPaths(run.policy.DeletedReferences)
+	files, err := run.inputs.discoverer(fd).DiscoverFilesOfTypes(referenceTypes())
 	var validator *crossfile.CrossFileValidator
-	if err == nil && len(files) > 0 {
+	if err == nil {
 		validator = crossfile.NewCrossFileValidator(files, root).WithReferencePolicy(run.policy)
 	}
 	if run.cross == nil {

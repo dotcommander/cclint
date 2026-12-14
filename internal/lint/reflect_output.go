@@ -1,6 +1,7 @@
 package lint
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -35,16 +36,28 @@ func CheckReflectOutput(rootPath string) []cue.ValidationError {
 
 // checkReflectOutput applies configured exclusions before diagnostics or reads.
 func checkReflectOutput(rootPath string, exclude []string) []cue.ValidationError {
+	issues, _ := readReflectOutput(rootPath, exclude, nil)
+	return issues
+}
+
+func readReflectOutput(rootPath string, exclude []string, inputs *runInputs) ([]cue.ValidationError, error) {
 	var errors []cue.ValidationError
 
 	kbRoot := filepath.Join(rootPath, "kb")
-	if info, err := os.Lstat(kbRoot); err != nil || !info.IsDir() {
-		return nil
+	if discovery.IsExcluded("kb", exclude) {
+		return nil, nil
+	}
+	info, err := os.Lstat(kbRoot)
+	if os.IsNotExist(err) || (err == nil && !info.IsDir()) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 
-	_ = filepath.WalkDir(kbRoot, func(path string, d os.DirEntry, err error) error {
+	err = filepath.WalkDir(kbRoot, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
-			return nil
+			return err
 		}
 		if d.IsDir() {
 			if strings.HasPrefix(d.Name(), ".") {
@@ -81,9 +94,10 @@ func checkReflectOutput(rootPath string, exclude []string) []cue.ValidationError
 			})
 		}
 
+		inputs.add(path)
 		data, _, readErr := discovery.ReadRegularFileBounded(path, discovery.MaxComponentFileBytes)
 		if readErr != nil {
-			return nil
+			return fmt.Errorf("read %s: %w", path, readErr)
 		}
 		content := string(data)
 
@@ -130,7 +144,7 @@ func checkReflectOutput(rootPath string, exclude []string) []cue.ValidationError
 		return nil
 	})
 
-	return errors
+	return errors, err
 }
 
 func hasReflectH1(content string) bool {

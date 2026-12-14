@@ -2,12 +2,10 @@ package output
 
 import (
 	"fmt"
-	"os"
 	"time"
 
 	"charm.land/lipgloss/v2"
 	"github.com/dotcommander/cclint/internal/lint"
-	"golang.org/x/term"
 )
 
 // printMinimalResult prints a single PASS/FAIL line plus errors for the default (non-verbose) path.
@@ -19,22 +17,22 @@ func (f *CompactFormatter) printMinimalResult(p summaryLineParams, allErrors []e
 		warnings = fmt.Sprintf("  %d %s", p.totalWarnings, pluralizeCount("warning", p.totalWarnings))
 	}
 
-	fmt.Println()
+	fmt.Fprintln(f.writer)
 	if p.totalErrors == 0 {
 		line := fmt.Sprintf("✓ PASS  %d %s%s  %s", p.totalFiles, pluralizeCount("file", p.totalFiles), warnings, formatDuration(duration))
 		if f.colorize {
-			fmt.Println(p.greenStyle.Render(line))
+			fmt.Fprintln(f.writer, p.greenStyle.Render(line))
 		} else {
-			fmt.Println(line)
+			fmt.Fprintln(f.writer, line)
 		}
 	} else {
 		successCount := p.totalFiles - countErrorFiles(allErrors)
 		line := fmt.Sprintf("✗ FAIL  %d/%d files  %d %s%s  %s",
 			successCount, p.totalFiles, p.totalErrors, pluralizeCount("error", p.totalErrors), warnings, formatDuration(duration))
 		if f.colorize {
-			fmt.Println(p.redStyle.Render(line))
+			fmt.Fprintln(f.writer, p.redStyle.Render(line))
 		} else {
-			fmt.Println(line)
+			fmt.Fprintln(f.writer, line)
 		}
 		f.printAllErrors(allErrors, boldStyle, p.redStyle)
 	}
@@ -63,7 +61,7 @@ type summaryLineParams struct {
 // printSummaryLine prints the final summary line with celebration for perfect success.
 func (f *CompactFormatter) printSummaryLine(p summaryLineParams) {
 	duration := time.Since(f.startTime)
-	fmt.Println()
+	fmt.Fprintln(f.writer)
 
 	successCount := p.totalFiles - countFilesWithErrors(p.summaries)
 	summaryText := fmt.Sprintf("%d/%d passed", successCount, p.totalFiles)
@@ -79,20 +77,15 @@ func (f *CompactFormatter) printSummaryLine(p summaryLineParams) {
 	// Perfect success: celebrate!
 	perfectSuccess := p.totalErrors == 0 && p.totalWarnings == 0 && p.totalSuggestions == 0
 	switch {
-	case f.colorize && perfectSuccess && f.isTTY():
-		printCelebration(summaryText)
+	case f.colorize && perfectSuccess:
+		printCelebration(f.writer, summaryText)
 	case f.colorize && p.totalErrors > 0:
-		fmt.Printf("%s\n", p.redStyle.Render(summaryText))
+		fmt.Fprintf(f.writer, "%s\n", p.redStyle.Render(summaryText))
 	case f.colorize:
-		fmt.Printf("%s\n", p.greenStyle.Render(summaryText))
+		fmt.Fprintf(f.writer, "%s\n", p.greenStyle.Render(summaryText))
 	default:
-		fmt.Println(summaryText)
+		fmt.Fprintln(f.writer, summaryText)
 	}
-}
-
-// isTTY returns true if stdout is a terminal
-func (f *CompactFormatter) isTTY() bool {
-	return term.IsTerminal(int(os.Stdout.Fd()))
 }
 
 // countFilesWithErrors counts files that have at least one error.

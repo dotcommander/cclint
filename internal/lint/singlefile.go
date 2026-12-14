@@ -22,15 +22,14 @@
 package lint
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/dotcommander/cclint/internal/crossfile"
 	"github.com/dotcommander/cclint/internal/cue"
 	"github.com/dotcommander/cclint/internal/discovery"
-	"github.com/dotcommander/cclint/internal/project"
 )
 
 // SingleFileLinterContext holds state for single-file linting operations.
@@ -51,7 +50,7 @@ type SingleFileLinterContext struct {
 	crossLoaded    bool
 	crossLoadErr   error
 
-	// Optional invocation state belongs to LintFiles, never standalone calls.
+	// LintFiles shares invocation state across its selected files.
 	discoveryCache *DiscoveryCache
 	invocation     *singleFileInvocation
 	Exclude        []string
@@ -72,18 +71,20 @@ type SingleFileRequest struct {
 	SchemaExtensions     map[string]any
 	Exclude              []string
 	invocation           *singleFileInvocation
+	gitSelection         bool
+	explicitOverride     bool
 }
 
 // EnsureCrossFileValidator lazy-loads the cross-file validator.
 //
-// This triggers full file discovery to build the reference indexes needed
+// This discovers agents, commands and skills to build the indexes needed
 // for cross-file validation (agent→skill, command→agent, etc.).
 // The result is cached for subsequent calls.
 //
 // LintFiles shares discovery and reference indexes per root for one invocation.
 // Standalone callers can optionally share discovery through DiscoveryCache.
 //
-// Returns nil if discovery fails (cross-file validation will be skipped).
+// Returns nil on discovery failure. The caller reports crossLoadErr.
 func (ctx *SingleFileLinterContext) EnsureCrossFileValidator() *crossfile.CrossFileValidator {
 	if ctx.crossLoaded {
 		return ctx.crossValidator
@@ -102,10 +103,10 @@ func (ctx *SingleFileLinterContext) EnsureCrossFileValidator() *crossfile.CrossF
 		files, err = ctx.discoveryCache.Get(ctx.RootPath)
 	} else {
 		discoverer := discovery.NewFileDiscovery(ctx.RootPath, false)
-		files, err = discoverer.DiscoverFiles()
+		files, err = discoverer.DiscoverFilesOfTypes(referenceTypes())
 	}
 
-	if err == nil && len(files) > 0 {
+	if err == nil {
 		ctx.crossValidator = crossfile.NewCrossFileValidator(files, ctx.RootPath)
 	} else {
 		ctx.crossLoadErr = err
@@ -113,35 +114,6 @@ func (ctx *SingleFileLinterContext) EnsureCrossFileValidator() *crossfile.CrossF
 	ctx.crossLoaded = true
 
 	return ctx.crossValidator
-}
-
-// findProjectRootForFile attempts to find the project root for a given file.
-// Falls back to inferring from .claude directory structure.
-func findProjectRootForFile(absPath string) (string, error) {
-	// Try standard project root detection
-	dir := filepath.Dir(absPath)
-	root, err := project.FindProjectRoot(dir)
-	if err == nil {
-		return root, nil
-	}
-
-	// Fallback: infer from .claude directory structure
-	// e.g., /foo/.claude/agents/bar.md → /foo/.claude
-	// e.g., /foo/agents/bar.md → /foo
-	pathStr := absPath
-	if before, _, found := strings.Cut(pathStr, "/.claude/"); found {
-		return before + "/.claude", nil
-	}
-
-	// Check for component directories
-	for _, comp := range []string{"/agents/", "/commands/", "/skills/"} {
-		if before, _, found := strings.Cut(pathStr, comp); found {
-			return before, nil
-		}
-	}
-
-	// Last resort: use file's parent directory
-	return dir, nil
 }
 
 // LintSingleFile lints a single file and returns a summary.
@@ -161,13 +133,20 @@ func findProjectRootForFile(absPath string) (string, error) {
 // Returns a summary and error; it does not exit. The CLI uses exit code 1 for
 // invocation errors or results meeting its --fail-on threshold, and 0 otherwise.
 func LintSingleFile(filePath, rootPath, typeOverride string, quiet, verbose bool) (*LintSummary, error) {
-	return lintSingleFileRequest(SingleFileRequest{
-		FilePath:     filePath,
-		RootPath:     rootPath,
-		TypeOverride: typeOverride,
-		Quiet:        quiet,
-		Verbose:      verbose,
+	inputs := LinterOptions{}.inputsOrDefault()
+	summary, err := lintSingleFileRequest(SingleFileRequest{
+		invocation: &singleFileInvocation{
+			inputs: inputs,
+			policy: crossfile.ReferencePolicy{ObserveInput: inputs.add},
+		},
+		explicitOverride: typeOverride != "",
+		FilePath:         filePath,
+		RootPath:         rootPath,
+		TypeOverride:     typeOverride,
+		Quiet:            quiet,
+		Verbose:          verbose,
 	})
+	return summary, errors.Join(err, inputs.scanFailure())
 }
 
 // lintSingleFileRequest is the internal implementation of LintSingleFile.
@@ -188,10 +167,19 @@ func lintSingleFileRequest(req SingleFileRequest) (*LintSummary, error) {
 		return nil, fmt.Errorf("unsupported file type: %s", ctx.File.Type.String())
 	}
 	linter := entry.New(ctx.RootPath)
-	if sl, ok := linter.(*SkillLinter); ok && len(sl.Exclude) == 0 && len(ctx.Exclude) > 0 {
-		sl.Exclude = ctx.Exclude
+	if req.invocation != nil {
+		summary.inputs = req.invocation.inputs
 	}
+	var deleted map[string]bool
+	if req.invocation != nil {
+		deleted = req.invocation.policy.DeletedReferences
+	}
+	observeDependencies(linter, summary.inputs, ctx.Exclude, deleted)
 	result := lintComponent(ctx, linter)
+	result.typeOverride = req.explicitOverride || (req.invocation == nil && req.TypeOverride != "")
+	if ctx.crossLoadErr != nil {
+		summary.operationalErr = fmt.Errorf("%s: cross-file discovery: %w", ctx.File.RelPath, ctx.crossLoadErr)
+	}
 	result.Warnings = append(result.Warnings, ctx.Warnings...)
 	result.Success = len(result.Errors) == 0
 
@@ -236,19 +224,21 @@ func LintFilesWithOptions(filePaths []string, rootPath, typeOverride string, opt
 		return nil, fmt.Errorf("no lintable files found")
 	}
 
+	inputs := opts.inputsOrDefault()
 	summary := &LintSummary{
 		StartTime: time.Now(),
+		inputs:    inputs,
 	}
 
-	// The state lives only for this call; discovery and reference indexes are
-	// shared per root while CUE schemas are shared across all selected files.
+	// Discovery, reference indexes and extended schemas are scoped by root.
 	invocation := &singleFileInvocation{
-		policy:           crossfile.ReferencePolicy{Exclude: opts.Exclude, FollowSymlinks: opts.FollowSymlinks},
+		inputs:           inputs,
+		policy:           crossfile.ReferencePolicy{Exclude: opts.Exclude, FollowSymlinks: opts.FollowSymlinks, ObserveInput: inputs.add, DeletedReferences: opts.DeletedReferences},
 		skipSchema:       opts.SkipSchemaValidation,
 		schemaExtensions: opts.SchemaExtensions,
 	}
 
-	var firstRoot string
+	var roots selectedRoots
 
 	for _, fh := range expanded {
 		// Use per-file type hint if available, otherwise the global typeOverride
@@ -266,15 +256,24 @@ func LintFilesWithOptions(filePaths []string, rootPath, typeOverride string, opt
 			SchemaExtensions:     opts.SchemaExtensions,
 			Exclude:              opts.Exclude,
 			invocation:           invocation,
+			gitSelection:         opts.GitSelection,
+			explicitOverride:     typeOverride != "",
 		})
 		if err != nil {
-			// Record as failed result with error message
+			roots.recordFailure(rootPath, fh.Path)
+			name := fh.Path
+			if opts.GitSelection {
+				if rel, relErr := filepath.Rel(rootPath, name); relErr == nil && filepath.IsLocal(rel) {
+					name = filepath.ToSlash(rel)
+				}
+			}
+			summary.operationalErr = errors.Join(summary.operationalErr, fmt.Errorf("%s: %w", name, err))
 			summary.Results = append(summary.Results, LintResult{
-				File:    fh.Path,
+				File:    name,
 				Type:    "unknown",
 				Success: false,
 				Errors: []cue.ValidationError{{
-					File:     fh.Path,
+					File:     name,
 					Message:  err.Error(),
 					Severity: cue.SeverityError,
 				}},
@@ -285,10 +284,10 @@ func LintFilesWithOptions(filePaths []string, rootPath, typeOverride string, opt
 			continue
 		}
 
-		// Capture first root for summary
-		if firstRoot == "" {
-			firstRoot = result.ProjectRoot
+		if result.operationalErr != nil {
+			summary.operationalErr = errors.Join(summary.operationalErr, result.operationalErr)
 		}
+		roots.record(result.ProjectRoot)
 
 		// Merge results — lintSingleFileRequest always produces exactly one result
 		summary.TotalFiles += result.TotalFiles
@@ -296,8 +295,8 @@ func LintFilesWithOptions(filePaths []string, rootPath, typeOverride string, opt
 		summary.Results = append(summary.Results, result.Results...)
 	}
 
-	summary.ProjectRoot = firstRoot
+	roots.apply(summary)
 	summary.Duration = time.Since(summary.StartTime).Milliseconds()
 
-	return summary, nil
+	return summary, inputs.scanFailure()
 }

@@ -1,6 +1,10 @@
 package format
 
-import "testing"
+import (
+	"bytes"
+	"strings"
+	"testing"
+)
 
 func TestDiffExactPreviews(t *testing.T) {
 	t.Parallel()
@@ -104,5 +108,70 @@ func TestDiffAnchorsUnchangedRegions(t *testing.T) {
 
 	if got := Diff(original, formatted, "body.md"); got != want {
 		t.Fatalf("Diff() = %q, want %q", got, want)
+	}
+}
+
+func TestDiffAlignmentLimit(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		a, b int
+		over bool
+	}{
+		{1, 3_999_999, false}, {1, 4_000_000, false}, {1, 4_000_001, true},
+		{int(^uint(0) >> 1), 2, true}, {100, 0, false},
+	} {
+		if exceedsAlignmentLimit(tc.a, tc.b) != tc.over {
+			t.Errorf("unexpected alignment choice for %d by %d", tc.a, tc.b)
+		}
+	}
+	for _, n := range []int{1999, 2000, 2001} {
+		old := strings.Split(strings.Repeat("a\n", 1999)+"a", "\n")
+		next := strings.Split(strings.Repeat("b\n", n-1)+"b", "\n")
+		old[1], next[1] = "anchor", "anchor"
+		var buf bytes.Buffer
+		writeLineEdits(&buf, old, next)
+		want := "- a\n+ b\n" + strings.Repeat("- a\n", 1998) + strings.Repeat("+ b\n", n-2)
+		if n > 2000 {
+			want = "- a\n- anchor\n" + strings.Repeat("- a\n", 1998) + "+ b\n+ anchor\n" + strings.Repeat("+ b\n", n-2)
+		}
+		if buf.String() != want {
+			t.Errorf("unexpected alignment for 2000 by %d", n)
+		}
+	}
+}
+
+func TestDiffMillionLines(t *testing.T) {
+	const n = 1_000_000
+	old, next := strings.Repeat("a\n", n), strings.Repeat("b\n", n)
+	const header = "--- large.md\n+++ large.md (formatted)\n"
+	got := Diff(old, next, "large.md")
+	if len(got) != len(header)+8*n || !strings.HasPrefix(got, header) || strings.Count(got[len(header):len(header)+4*n], "- a\n") != n || strings.Count(got[len(header)+4*n:], "+ b\n") != n {
+		t.Fatal("large replacement must emit all deletions before insertions")
+	}
+	got = Diff("a\nanchor\nx\n"+old, "b\nanchor\ny\n"+old, "large.md")
+	if got != header+"- a\n+ b\n- x\n+ y\n" {
+		t.Fatal("long suffix should be trimmed before alignment")
+	}
+}
+
+func BenchmarkDiffAlignmentLimit(b *testing.B) {
+	old := strings.Split(strings.Repeat("a\n", 1999)+"a", "\n")
+	next := strings.Split(strings.Repeat("b\n", 2000)+"b", "\n")
+	for _, tc := range []struct {
+		name   string
+		render func(*bytes.Buffer, []string, []string)
+		pairs  int
+	}{
+		{"hirschberg", alignEdits, len(old) * len(next)},
+		{"bounded", writeLineEdits, 0},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				var buf bytes.Buffer
+				tc.render(&buf, old, next)
+			}
+			b.ReportMetric(float64(tc.pairs), "initial-LCS-pairs/op")
+		})
 	}
 }

@@ -3,6 +3,7 @@ package lint
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -102,6 +103,43 @@ func TestLintFilesHonorsExcludeAndSymlinkPolicyInDirectories(t *testing.T) {
 	summary, err := LintFilesWithOptions([]string{agentsDir}, root, "", LinterOptions{
 		Quiet:          true,
 		Exclude:        []string{".claude/agents/skip.md"},
+		FollowSymlinks: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.TotalFiles != 1 || filepath.Base(summary.Results[0].File) != "keep.md" {
+		t.Fatalf("expected only keep.md to be linted, got %+v", summary.Results)
+	}
+}
+
+func TestLintFilesOutsideRootEnforcesSymlinkContainment(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink test skipped on Windows")
+	}
+	t.Parallel()
+
+	root := t.TempDir()
+	other := t.TempDir()
+	agentsDir := filepath.Join(other, "agents")
+	if err := os.MkdirAll(agentsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	validContent := "---\nname: helper\ndescription: Review source files.\nmodel: sonnet\n---\n\n## Foundation\nRead source.\n\n## Workflow\n1. Explain findings.\n"
+	victimPath := filepath.Join(other, "victim.md")
+	if err := os.WriteFile(victimPath, []byte(validContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victimPath, filepath.Join(agentsDir, "escape.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentsDir, "keep.md"), []byte(validContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	summary, err := LintFilesWithOptions([]string{agentsDir}, root, "agent", LinterOptions{
+		Quiet:          true,
 		FollowSymlinks: false,
 	})
 	if err != nil {

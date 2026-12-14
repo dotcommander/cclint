@@ -10,6 +10,7 @@ import (
 // PluginLinter implements ComponentLinter for plugin.json files.
 // It also implements Scorable and Improvable for quality scoring.
 type PluginLinter struct {
+	observeInput func(string)
 	// RootPath is the project root directory, used to resolve relative paths
 	// for filesystem existence checks. Empty string disables path existence validation.
 	RootPath string
@@ -48,7 +49,7 @@ func (l *PluginLinter) ValidateCUE(validator *cue.Validator, data map[string]any
 
 func (l *PluginLinter) ValidateSpecific(data map[string]any, filePath, contents string) []cue.ValidationError {
 	errors := validatePluginSpecific(data, filePath, contents)
-	errors = append(errors, validatePluginPathsExist(data, l.RootPath, filePath, contents)...)
+	errors = append(errors, l.validatePluginPathsExist(data, filePath, contents)...)
 	return errors
 }
 

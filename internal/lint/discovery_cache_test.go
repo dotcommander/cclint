@@ -1,6 +1,7 @@
 package lint
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -145,4 +146,40 @@ func assertDiscoveryPaths(t *testing.T, cache *DiscoveryCache, root string, want
 		t.Fatalf("root %s discovered %v, want %v", root, got, want)
 	}
 	return files
+}
+
+func TestDiscoveryCacheEmptyIndexAndBudgetAcrossRoots(t *testing.T) {
+	t.Parallel()
+	empty := selectionTestRoot(t)
+	var emptyCache DiscoveryCache
+	ctx := &SingleFileLinterContext{RootPath: empty, discoveryCache: &emptyCache}
+	if ctx.EnsureCrossFileValidator() == nil || ctx.crossLoadErr != nil {
+		t.Fatalf("empty discovery did not produce a validator: %v", ctx.crossLoadErr)
+	}
+	if issues := ctx.crossValidator.ValidateCommand("custom.md", "Task(cclint-cache-missing-fixture, \"work\")", nil); len(issues) != 1 || !strings.Contains(issues[0].Message, "non-existent agent") {
+		t.Fatalf("empty index did not validate missing reference: %+v", issues)
+	}
+
+	roots := []string{selectionTestRoot(t), selectionTestRoot(t)}
+	const body = "---\nname: helper\n---\nBody.\n"
+	for _, root := range roots {
+		writeSelectionFile(t, root, "agents/helper.md", body)
+	}
+	for _, limit := range []int64{int64(2 * len(body)), int64(2*len(body) - 1)} {
+		budget := discovery.NewSourceBudget(limit)
+		cache := &DiscoveryCache{budget: budget}
+		first := &SingleFileLinterContext{RootPath: roots[0], discoveryCache: cache}
+		second := &SingleFileLinterContext{RootPath: roots[1], discoveryCache: cache}
+		if first.EnsureCrossFileValidator() == nil {
+			t.Fatalf("first root: %v", first.crossLoadErr)
+		}
+		got := second.EnsureCrossFileValidator()
+		wantFailure := limit < int64(2*len(body))
+		if (got == nil) != wantFailure || errors.Is(second.crossLoadErr, discovery.ErrSourceBudget) != wantFailure {
+			t.Fatalf("limit %d: validator %v, error %v", limit, got, second.crossLoadErr)
+		}
+		if !wantFailure && budget.RetainedBytes() != limit {
+			t.Fatalf("retained %d, want %d", budget.RetainedBytes(), limit)
+		}
+	}
 }

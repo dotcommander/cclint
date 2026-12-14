@@ -2,6 +2,7 @@ package output
 
 import (
 	"fmt"
+	"io"
 	"time"
 
 	"charm.land/lipgloss/v2"
@@ -9,7 +10,7 @@ import (
 
 // printCelebration shows a sparkle animation for perfect success.
 // This is a package-level helper to avoid duplication across formatters.
-func printCelebration(msg string) {
+func printCelebration(w io.Writer, msg string) {
 	green := lipgloss.NewStyle().Foreground(lipgloss.Color("10"))
 	bold := lipgloss.NewStyle().Foreground(lipgloss.Color("10")).Bold(true)
 	yellow := lipgloss.NewStyle().Foreground(lipgloss.Color("11")).Bold(true)
@@ -27,12 +28,12 @@ func printCelebration(msg string) {
 
 	for i, frame := range frames {
 		if i > 0 {
-			fmt.Print("\r\033[K")
+			fmt.Fprint(w, "\r\033[K")
 		}
-		fmt.Print(frame.text)
+		fmt.Fprint(w, frame.text)
 		if frame.delay > 0 {
 			time.Sleep(frame.delay)
 		}
 	}
-	fmt.Println()
+	fmt.Fprintln(w)
 }

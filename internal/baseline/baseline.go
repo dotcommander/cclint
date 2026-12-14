@@ -4,41 +4,40 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
+	"maps"
 	"regexp"
 	"sort"
 	"strings"
 
 	"github.com/dotcommander/cclint/internal/cue"
+	"github.com/dotcommander/cclint/internal/discovery"
+	"github.com/dotcommander/cclint/internal/publication"
 )
 
 // Baseline represents a snapshot of known issues that should be ignored
 type Baseline struct {
-	Version      string          `json:"version"`
-	CreatedAt    string          `json:"created_at"`
-	Fingerprints []string        `json:"fingerprints"`
-	index        map[string]bool // For fast lookup
+	Version      string         `json:"version"`
+	CreatedAt    string         `json:"created_at"`
+	Fingerprints []string       `json:"fingerprints"`
+	index        map[string]int // Immutable accepted occurrence counts
 }
 
 // CreateBaseline creates a new baseline from a list of validation errors
 func CreateBaseline(issues []cue.ValidationError) *Baseline {
 	fingerprints := make([]string, 0, len(issues))
-	index := make(map[string]bool)
+	index := make(map[string]int)
 
 	for _, issue := range issues {
 		fp := fingerprint(issue)
-		if !index[fp] {
-			fingerprints = append(fingerprints, fp)
-			index[fp] = true
-		}
+		fingerprints = append(fingerprints, fp)
+		index[fp]++
 	}
 
 	// Sort for deterministic output
 	sort.Strings(fingerprints)
 
 	return &Baseline{
-		Version:      "1.1",
+		Version:      "1.2",
 		Fingerprints: fingerprints,
 		index:        index,
 	}
@@ -46,7 +45,7 @@ func CreateBaseline(issues []cue.ValidationError) *Baseline {
 
 // LoadBaseline loads a baseline from a JSON file
 func LoadBaseline(path string) (*Baseline, error) {
-	data, err := os.ReadFile(path)
+	data, _, err := discovery.ReadRegularFileBounded(path, discovery.MaxComponentFileBytes)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read baseline file: %w", err)
 	}
@@ -56,81 +55,112 @@ func LoadBaseline(path string) (*Baseline, error) {
 		return nil, fmt.Errorf("failed to parse baseline file: %w", err)
 	}
 
-	// Build index for fast lookup
-	b.index = make(map[string]bool, len(b.Fingerprints))
+	if err := b.validate(); err != nil {
+		return nil, err
+	}
+	b.index = make(map[string]int, len(b.Fingerprints))
 	for _, fp := range b.Fingerprints {
-		b.index[fp] = true
+		// Legacy snapshots recorded membership only, even for repeated issues.
+		if b.Version == "1.2" || b.index[fp] == 0 {
+			b.index[fp]++
+		}
+	}
+	return &b, nil
+}
+
+func (b *Baseline) validate() error {
+	if b.Version != "1.0" && b.Version != "1.1" && b.Version != "1.2" {
+		return fmt.Errorf("unsupported baseline version %q", b.Version)
+	}
+	if b.Fingerprints == nil {
+		return fmt.Errorf("baseline fingerprints must be an array")
 	}
 
-	return &b, nil
+	validFingerprint := regexp.MustCompile(`^[0-9a-f]{64}$`)
+	for i, fp := range b.Fingerprints {
+		if !validFingerprint.MatchString(fp) {
+			return fmt.Errorf("invalid baseline fingerprint at index %d", i)
+		}
+	}
+	return nil
 }
 
 // SaveBaseline saves the baseline to a JSON file
 func (b *Baseline) SaveBaseline(path string) error {
-	data, err := json.MarshalIndent(b, "", "  ")
+	return b.save(func(data []byte) error { return replaceBaseline(path, data) })
+}
+
+// SaveBound publishes a snapshot to the destination approved during preflight.
+// The caller owns the destination and must close it.
+func (b *Baseline) SaveBound(d *publication.Destination) error {
+	return b.save(d.Publish)
+}
+
+func (b *Baseline) save(publish func([]byte) error) error {
+	// Encode an empty snapshot as an array, never JSON null.
+	snapshot := *b
+	if snapshot.Fingerprints == nil {
+		snapshot.Fingerprints = []string{}
+	}
+	if err := snapshot.validate(); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(snapshot, "", "  ")
 	if err != nil {
 		return fmt.Errorf("failed to marshal baseline: %w", err)
 	}
 
-	if err := replaceBaseline(path, data); err != nil {
+	if int64(len(data)) > discovery.MaxComponentFileBytes {
+		return fmt.Errorf("failed to write baseline: %w", discovery.ErrFileTooLarge)
+	}
+
+	if err := publish(data); err != nil {
 		return fmt.Errorf("failed to write baseline file: %w", err)
 	}
 
 	return nil
 }
 
-// replaceBaseline keeps the previous snapshot visible until the new file is
-// complete. Existing links keep pointing to the baseline they selected.
-func replaceBaseline(path string, data []byte) error {
-	mode := os.FileMode(0600)
-	info, err := os.Lstat(path)
-	if err == nil {
-		if info.Mode()&os.ModeSymlink != 0 {
-			path, err = filepath.EvalSymlinks(path)
-			if err != nil {
-				return err
-			}
-			info, err = os.Stat(path)
-			if err != nil {
-				return err
-			}
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("not a regular baseline file: %s", path)
-		}
-		mode = info.Mode().Perm()
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".cclint-baseline-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err = tmp.Write(data); err == nil {
-		err = tmp.Chmod(mode)
-	}
-	if err == nil {
-		err = tmp.Sync()
-	}
-	closeErr := tmp.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	return os.Rename(tmp.Name(), path)
+// Budget tracks the remaining accepted occurrences for one lint invocation.
+// Consume in summary, result and severity order.
+type Budget struct {
+	version   string
+	remaining map[string]int
 }
 
-// IsKnown checks if an issue is in the baseline
-func (b *Baseline) IsKnown(issue cue.ValidationError) bool {
-	if b.index == nil {
+// NewBudget creates an independent matching budget without changing the snapshot.
+func (b *Baseline) NewBudget() *Budget {
+	if b == nil {
+		return nil
+	}
+	return &Budget{version: b.Version, remaining: maps.Clone(b.index)}
+}
+
+// Consume spends at most one matching occurrence.
+func (b *Budget) Consume(issue cue.ValidationError) bool {
+	fp := match(b.remaining, b.version, issue)
+	if fp == "" {
 		return false
 	}
-	fp := fingerprint(issue)
-	return b.index[fp] || (b.Version == "1.0" && b.index[legacyFingerprint(issue)])
+	b.remaining[fp]--
+	return true
+}
+
+// IsKnown reports snapshot membership without consuming an occurrence.
+func (b *Baseline) IsKnown(issue cue.ValidationError) bool {
+	return match(b.index, b.Version, issue) != ""
+}
+
+func match(counts map[string]int, version string, issue cue.ValidationError) string {
+	if fp := fingerprint(issue); counts[fp] > 0 {
+		return fp
+	}
+	if version == "1.0" {
+		if fp := legacyFingerprint(issue); counts[fp] > 0 {
+			return fp
+		}
+	}
+	return ""
 }
 
 // fingerprint creates a stable hash of an issue for comparison

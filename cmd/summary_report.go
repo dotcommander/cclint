@@ -2,6 +2,9 @@ package cmd
 
 import (
 	"fmt"
+	"io"
+
+	"github.com/dotcommander/cclint/internal/output"
 	"os"
 	"sort"
 	"strings"
@@ -45,33 +48,39 @@ func newPrintStyles() printStyles {
 	}
 }
 
-func printSummaryReport(summary *ComponentSummary) {
+func printSummaryReport(summary *ComponentSummary) error {
+	return writeSummaryReport(os.Stdout, summary)
+}
+
+func writeSummaryReport(w io.Writer, summary *ComponentSummary) error {
+	out := output.NewCheckedWriter(w)
 	styles := newPrintStyles()
 
-	printReportHeader(styles)
-	printComponentCounts(summary, styles)
-	printQualityDistribution(summary, styles)
-	printTopIssues(summary, styles)
-	printLowestScoring(summary, styles)
-	printReportFooter(styles)
+	printReportHeader(out, styles)
+	printComponentCounts(out, summary, styles)
+	printQualityDistribution(out, summary, styles)
+	printTopIssues(out, summary, styles)
+	printLowestScoring(out, summary, styles)
+	printReportFooter(out, styles)
+	return out.Err()
 }
 
-func printReportHeader(styles printStyles) {
-	fmt.Println()
-	fmt.Println(styles.header.Render(summaryTopBorder))
-	fmt.Println(renderSummaryRow(styles.header.Render(lipgloss.NewStyle().Align(lipgloss.Center).Width(lipgloss.Width(summaryTopBorder) - 4).Render("COMPONENT QUALITY SUMMARY"))))
-	fmt.Println(styles.header.Render("╠═══════════════════════════════════════════════════════════╣"))
+func printReportHeader(out io.Writer, styles printStyles) {
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, styles.header.Render(summaryTopBorder))
+	fmt.Fprintln(out, renderSummaryRow(styles.header.Render(lipgloss.NewStyle().Align(lipgloss.Center).Width(lipgloss.Width(summaryTopBorder)-4).Render("COMPONENT QUALITY SUMMARY"))))
+	fmt.Fprintln(out, styles.header.Render("╠═══════════════════════════════════════════════════════════╣"))
 }
 
-func printComponentCounts(summary *ComponentSummary, styles printStyles) {
-	fmt.Println(renderSummaryRow(fmt.Sprintf("Components Analyzed: %d", summary.TotalComponents)))
-	fmt.Println(renderSummaryRow(fmt.Sprintf("  Agents: %d │ Commands: %d │ Skills: %d",
+func printComponentCounts(out io.Writer, summary *ComponentSummary, styles printStyles) {
+	fmt.Fprintln(out, renderSummaryRow(fmt.Sprintf("Components Analyzed: %d", summary.TotalComponents)))
+	fmt.Fprintln(out, renderSummaryRow(fmt.Sprintf("  Agents: %d │ Commands: %d │ Skills: %d",
 		summary.AgentCount, summary.CommandCount, summary.SkillCount)))
 }
 
-func printQualityDistribution(summary *ComponentSummary, styles printStyles) {
-	fmt.Println(styles.header.Render("╠───────────────────────────────────────────────────────────╣"))
-	fmt.Println(renderSummaryRow("QUALITY DISTRIBUTION"))
+func printQualityDistribution(out io.Writer, summary *ComponentSummary, styles printStyles) {
+	fmt.Fprintln(out, styles.header.Render("╠───────────────────────────────────────────────────────────╣"))
+	fmt.Fprintln(out, renderSummaryRow("QUALITY DISTRIBUTION"))
 
 	total := float64(summary.TotalComponents)
 	if total == 0 {
@@ -83,16 +92,16 @@ func printQualityDistribution(summary *ComponentSummary, styles printStyles) {
 	cCount := summary.TierCounts["C"]
 	dfCount := summary.TierCounts["D"] + summary.TierCounts["F"]
 
-	fmt.Println(renderSummaryRow(fmt.Sprintf("  %s: %-4d (%5.1f%%)  %s",
+	fmt.Fprintln(out, renderSummaryRow(fmt.Sprintf("  %s: %-4d (%5.1f%%)  %s",
 		styles.tierA.Render("A (85-100)"), aCount, float64(aCount)/total*100,
 		renderBar(aCount, summary.TotalComponents, "10"))))
-	fmt.Println(renderSummaryRow(fmt.Sprintf("  %s: %-4d (%5.1f%%)  %s",
+	fmt.Fprintln(out, renderSummaryRow(fmt.Sprintf("  %s: %-4d (%5.1f%%)  %s",
 		styles.tierB.Render("B (70-84) "), bCount, float64(bCount)/total*100,
 		renderBar(bCount, summary.TotalComponents, "12"))))
-	fmt.Println(renderSummaryRow(fmt.Sprintf("  %s: %-4d (%5.1f%%)  %s",
+	fmt.Fprintln(out, renderSummaryRow(fmt.Sprintf("  %s: %-4d (%5.1f%%)  %s",
 		styles.tierC.Render("C (50-69) "), cCount, float64(cCount)/total*100,
 		renderBar(cCount, summary.TotalComponents, "3"))))
-	fmt.Println(renderSummaryRow(fmt.Sprintf("  %s: %-4d (%5.1f%%)  %s",
+	fmt.Fprintln(out, renderSummaryRow(fmt.Sprintf("  %s: %-4d (%5.1f%%)  %s",
 		styles.tierDF.Render("D/F (<50) "), dfCount, float64(dfCount)/total*100,
 		renderBar(dfCount, summary.TotalComponents, "9"))))
 }
@@ -102,9 +111,9 @@ type issueCount struct {
 	count int
 }
 
-func printTopIssues(summary *ComponentSummary, styles printStyles) {
-	fmt.Println(styles.header.Render("╠───────────────────────────────────────────────────────────╣"))
-	fmt.Println(renderSummaryRow("TOP ISSUES"))
+func printTopIssues(out io.Writer, summary *ComponentSummary, styles printStyles) {
+	fmt.Fprintln(out, styles.header.Render("╠───────────────────────────────────────────────────────────╣"))
+	fmt.Fprintln(out, renderSummaryRow("TOP ISSUES"))
 
 	var issues []issueCount
 	for issue, count := range summary.TopIssues {
@@ -122,13 +131,13 @@ func printTopIssues(summary *ComponentSummary, styles printStyles) {
 		if len(truncated) > 40 {
 			truncated = truncated[:37] + "..."
 		}
-		fmt.Println(renderSummaryRow(fmt.Sprintf("  %s %-40s %3d", styles.dim.Render(fmt.Sprintf("%d.", i+1)), truncated, ic.count)))
+		fmt.Fprintln(out, renderSummaryRow(fmt.Sprintf("  %s %-40s %3d", styles.dim.Render(fmt.Sprintf("%d.", i+1)), truncated, ic.count)))
 	}
 }
 
-func printLowestScoring(summary *ComponentSummary, styles printStyles) {
-	fmt.Println(styles.header.Render("╠───────────────────────────────────────────────────────────╣"))
-	fmt.Println(renderSummaryRow("LOWEST SCORING COMPONENTS"))
+func printLowestScoring(out io.Writer, summary *ComponentSummary, styles printStyles) {
+	fmt.Fprintln(out, styles.header.Render("╠───────────────────────────────────────────────────────────╣"))
+	fmt.Fprintln(out, renderSummaryRow("LOWEST SCORING COMPONENTS"))
 
 	for i, comp := range summary.LowestScoring {
 		if i >= 5 {
@@ -142,7 +151,7 @@ func printLowestScoring(summary *ComponentSummary, styles printStyles) {
 		if len(truncated) > 35 {
 			truncated = "..." + truncated[len(truncated)-32:]
 		}
-		fmt.Println(renderSummaryRow(fmt.Sprintf("  %s %-35s %s %2d",
+		fmt.Fprintln(out, renderSummaryRow(fmt.Sprintf("  %s %-35s %s %2d",
 			styles.dim.Render(fmt.Sprintf("%d.", i+1)),
 			truncated,
 			tierStyle.Render(comp.Tier),
@@ -150,9 +159,9 @@ func printLowestScoring(summary *ComponentSummary, styles printStyles) {
 	}
 }
 
-func printReportFooter(styles printStyles) {
-	fmt.Println(styles.header.Render("╚═══════════════════════════════════════════════════════════╝"))
-	fmt.Println()
+func printReportFooter(out io.Writer, styles printStyles) {
+	fmt.Fprintln(out, styles.header.Render("╚═══════════════════════════════════════════════════════════╝"))
+	fmt.Fprintln(out)
 }
 
 func renderBar(count, total int, color string) string {

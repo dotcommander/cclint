@@ -2,16 +2,20 @@ package output
 
 import (
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
 	"github.com/dotcommander/cclint/internal/cue"
 	"github.com/dotcommander/cclint/internal/lint"
+	"github.com/dotcommander/cclint/internal/publication"
 	"github.com/dotcommander/cclint/internal/textutil"
 )
 
 // MarkdownFormatter formats output as Markdown
 type MarkdownFormatter struct {
+	Destination      *publication.Destination
+	writer           io.Writer
 	quiet            bool
 	verbose          bool
 	outputFile       string
@@ -63,7 +67,7 @@ func (f *MarkdownFormatter) writeSummaryTable(builder *strings.Builder, summary 
 func (f *MarkdownFormatter) writeDetailedResults(builder *strings.Builder, summary *lint.LintSummary, issuesByResult [][]FlatIssue) {
 	builder.WriteString("## Detailed Results\n\n")
 
-	if summary.TotalFiles == 0 {
+	if len(summary.Results) == 0 {
 		builder.WriteString("*No files found to validate.*\n")
 		return
 	}
@@ -73,7 +77,7 @@ func (f *MarkdownFormatter) writeDetailedResults(builder *strings.Builder, summa
 }
 
 func (f *MarkdownFormatter) writeTableOfContents(builder *strings.Builder, summary *lint.LintSummary, issuesByResult [][]FlatIssue) {
-	if summary.TotalFiles <= 1 {
+	if len(summary.Results) <= 1 {
 		return
 	}
 	builder.WriteString("### Files\n\n")
@@ -157,22 +161,24 @@ func (f *MarkdownFormatter) writeIssues(builder *strings.Builder, issues []cue.V
 
 func (f *MarkdownFormatter) writeConclusion(builder *strings.Builder, summary *lint.LintSummary) {
 	builder.WriteString("## Conclusion\n\n")
-	if summary.FailedFiles == 0 {
-		builder.WriteString("✓ All files passed validation!\n")
-	} else {
+	if summary.FailedFiles > 0 {
 		fmt.Fprintf(builder, "✗ %d files failed validation\n", summary.FailedFiles)
+	} else if summary.TotalErrors > 0 {
+		fmt.Fprintf(builder, "✗ %d errors failed validation\n", summary.TotalErrors)
+	} else {
+		builder.WriteString("✓ All files passed validation!\n")
 	}
 }
 
 func (f *MarkdownFormatter) writeOutput(content string) error {
-	if f.outputFile != "" {
-		if err := writeReport(f.outputFile, []byte(content)); err != nil {
+	if f.Destination != nil || f.outputFile != "" {
+		if err := writeBoundReport(f.Destination, f.outputFile, []byte(content)); err != nil {
 			return fmt.Errorf("error writing to file %s: %w", f.outputFile, err)
 		}
 		return nil
 	}
-	fmt.Print(content)
-	return nil
+	_, err := fmt.Fprint(NewCheckedWriter(f.writer), content)
+	return err
 }
 
 // getStatusEmoji returns an emoji for the status

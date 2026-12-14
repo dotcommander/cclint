@@ -11,6 +11,7 @@ import (
 
 // LintResult represents a single linting result
 type LintResult struct {
+	typeOverride bool
 	File         string
 	Type         string
 	Errors       []cue.ValidationError
@@ -24,6 +25,9 @@ type LintResult struct {
 
 // LintSummary summarizes all linting results
 type LintSummary struct {
+	inputs           *runInputs
+	operationalErr   error
+	mixedRoots       bool
 	ProjectRoot      string
 	ComponentType    string // e.g., "agents", "commands", "skills"
 	StartTime        time.Time

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/dotcommander/cclint/internal/discovery"
 	"github.com/spf13/viper"
 )
 
@@ -22,6 +24,7 @@ const (
 
 // Config represents the cclint configuration
 type Config struct {
+	sourcePath       string
 	Root             string       `mapstructure:"root"`
 	RootExplicit     bool         `mapstructure:"-" json:"-"`
 	Version          string       `mapstructure:"-"`
@@ -39,6 +42,11 @@ type Config struct {
 	Schemas          SchemaConfig `mapstructure:"schemas"`
 	Concurrency      int          `mapstructure:"concurrency"`
 	Parallel         bool         `mapstructure:"parallel"`
+}
+
+// SourcePath returns the absolute path of the loaded configuration file, if any.
+func (c *Config) SourcePath() string {
+	return c.sourcePath
 }
 
 // RulesConfig contains rule configuration
@@ -63,19 +71,32 @@ func LoadConfig(rootPath string) (*Config, error) {
 	if configDir == "" {
 		configDir, _ = os.Getwd()
 	}
+	var sourcePath string
 	for {
 		found := false
 		for _, name := range []string{".cclintrc.json", ".cclintrc.yaml", ".cclintrc.yml"} {
 			path := filepath.Join(configDir, name)
-			if _, err := os.Stat(path); err != nil {
+			info, err := os.Stat(path)
+			if err != nil {
 				if errors.Is(err, os.ErrNotExist) {
 					continue
 				}
 				return nil, fmt.Errorf("stat config %s: %w", path, err)
 			}
-			vp.SetConfigFile(path)
-			if err := vp.ReadInConfig(); err != nil {
+			if info.IsDir() {
+				return nil, fmt.Errorf("read config %s: %w", path, &os.PathError{Op: "read", Path: path, Err: discovery.ErrNonRegularFile})
+			}
+			data, _, err := discovery.ReadRegularFileBounded(path, discovery.MaxComponentFileBytes)
+			if err != nil {
 				return nil, fmt.Errorf("read config %s: %w", path, err)
+			}
+			vp.SetConfigType(strings.TrimPrefix(filepath.Ext(name), "."))
+			if err := vp.ReadConfig(bytes.NewReader(data)); err != nil {
+				return nil, fmt.Errorf("read config %s: %w", path, err)
+			}
+			sourcePath, err = filepath.Abs(path)
+			if err != nil {
+				return nil, fmt.Errorf("resolve config path %s: %w", path, err)
 			}
 			found = true
 			break
@@ -109,6 +130,7 @@ func LoadConfig(rootPath string) (*Config, error) {
 	if err := vp.Unmarshal(&config); err != nil {
 		return nil, fmt.Errorf("error unmarshaling config: %w", err)
 	}
+	config.sourcePath = sourcePath
 
 	// Record configured roots so Git selection can distinguish them from defaults.
 	config.RootExplicit = rootPath != "" || vp.InConfig("root") || os.Getenv("CCLINT_ROOT") != ""

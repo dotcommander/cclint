@@ -119,3 +119,39 @@ func TestReferencePolicyLinkedRootKeepsLogicalPaths(t *testing.T) {
 		t.Fatalf("logical diagnostic paths lost: %v", got)
 	}
 }
+
+func TestDeletedReferencePolicyUsesLiteralPaths(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	deleted := "skills/routing/references/routes[1].md"
+	kept := "skills/routing/references/routes1.md"
+	writePolicyReference(t, filepath.Join(root, deleted))
+	writePolicyReference(t, filepath.Join(root, kept))
+	absent := map[string]bool{deleted: true}
+	v := policyValidator(root).WithReferencePolicy(ReferencePolicy{DeletedReferences: absent})
+	delete(absent, deleted)
+	snapshot := v.WithReferenceSnapshot(root)
+	if err := snapshot.ReferenceSnapshotError(); err != nil {
+		t.Fatal(err)
+	}
+	if got := snapshot.ValidateTriggerMaps(root); len(got) != 1 || got[0].File != kept {
+		t.Fatalf("literal deletion affected wrong trigger map: %+v", got)
+	}
+}
+
+func TestSkillReferenceLayouts(t *testing.T) {
+	t.Parallel()
+	for file, want := range map[string]bool{
+		"skills/router/references/routes.md":                                  true,
+		".claude/skills/router/references/routes.md":                          true,
+		"skills/nested/router/references/routes.md":                           true,
+		"plugins/marketplaces/m/plugins/p/skills/router/references/routes.md": true,
+		"docs/skills/router/references/routes.md":                             false,
+		"skills/router/assets/routes.md":                                      false,
+		"skills/router/references/routes.json":                                false,
+	} {
+		if got := IsSkillReference(file); got != want {
+			t.Errorf("IsSkillReference(%q) = %t, want %t", file, got, want)
+		}
+	}
+}

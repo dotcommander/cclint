@@ -145,11 +145,6 @@ func resolvePathArgsWithPolicy(paths []string, rootPath string, exclude []string
 	return files, nil
 }
 
-// discoverFilesInDir finds all .md files in a directory.
-func discoverFilesInDir(dirPath string) ([]string, error) {
-	return discoverFilesInDirWithPolicy(dirPath, "", nil, false)
-}
-
 func discoverFilesInDirWithPolicy(dirPath, rootPath string, exclude []string, followSymlinks bool) ([]string, error) {
 	boundaryRoot := dirPath
 	if rootPath != "" {
@@ -186,7 +181,14 @@ func discoverFilesInDirWithPolicy(dirPath, rootPath string, exclude []string, fo
 		if !followSymlinks && !d.Type().IsRegular() {
 			return nil
 		}
-		if !inBoundary || !selector.AllowsPath(filepath.ToSlash(rel)) {
+		if !inBoundary {
+			return nil
+		}
+		_, eligible, err := selector.InspectPath(filepath.ToSlash(rel))
+		if err != nil {
+			return err
+		}
+		if !eligible {
 			return nil
 		}
 		files = append(files, path)
@@ -222,9 +224,7 @@ func discoverFilesByType(rootPath string, exclude []string, followSymlinks bool,
 
 	var files []string
 	for _, f := range allFiles {
-		if targetTypes[f.Type] {
-			files = append(files, f.Path)
-		}
+		files = append(files, f.Path)
 	}
 
 	return files, nil

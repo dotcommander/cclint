@@ -100,8 +100,14 @@ func TestFindProjectRoot(t *testing.T) {
 				}
 				// Navigate up to find project root
 				projectRoot := cwd
-				for !isProjectRoot(projectRoot) {
-
+				for {
+					found, err := isProjectRoot(projectRoot)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if found {
+						break
+					}
 					parent := filepath.Dir(projectRoot)
 					if parent == projectRoot {
 						break
@@ -340,7 +346,11 @@ func TestIsProjectRoot(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			path := tt.setupFunc(t)
-			if got := isProjectRoot(path); got != tt.want {
+			got, err := isProjectRoot(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tt.want {
 				t.Errorf("isProjectRoot() = %v, want %v", got, tt.want)
 			}
 		})
@@ -362,7 +372,10 @@ func TestEdgeCases(t *testing.T) {
 
 	t.Run("isProjectRoot with non-existent path", func(t *testing.T) {
 		nonExistentPath := "/this/path/should/not/exist"
-		result := isProjectRoot(nonExistentPath)
+		result, err := isProjectRoot(nonExistentPath)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if result {
 			t.Error("isProjectRoot() should return false for non-existent path")
 		}
@@ -389,4 +402,28 @@ func TestEdgeCases(t *testing.T) {
 			t.Errorf("FindProjectRoot() should return start path when no markers found, got %v, want %v", absResult, absDeep)
 		}
 	})
+}
+
+func TestLookupProjectRootDistinguishesFallbackAndError(t *testing.T) {
+	dir := t.TempDir()
+	check := func(wantFound bool) {
+		t.Helper()
+		root, found, err := LookupProjectRoot(dir)
+		if err != nil || root != dir || found != wantFound {
+			t.Fatalf("lookup returned %q, %t, %v, want %q, %t, nil", root, found, err, dir, wantFound)
+		}
+	}
+	check(false)
+	if err := os.Mkdir(filepath.Join(dir, ".git"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+
+	// A self-referencing marker must not silently fall through to .git.
+	if err := os.Symlink(".claude-plugin", filepath.Join(dir, ".claude-plugin")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, found, err := LookupProjectRoot(dir); err == nil || found {
+		t.Fatalf("marker lookup failed, got found=%t, err=%v", found, err)
+	}
 }

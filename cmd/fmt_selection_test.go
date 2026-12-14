@@ -144,7 +144,7 @@ func TestFmtRelativeConfiguredRoot(t *testing.T) {
 			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(path, []byte("# Example  \n"), 0o600); err != nil {
+			if err := os.WriteFile(path, []byte("# Example  \n\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			cwd, err := os.Getwd()
@@ -166,7 +166,7 @@ func TestFmtRelativeConfiguredRoot(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, err := os.ReadFile(path)
-			if err != nil || string(got) != "# Example\n" {
+			if err != nil || string(got) != "# Example  \n" {
 				t.Fatalf("formatted bytes = %q, %v; want canonical body", got, err)
 			}
 		})

@@ -16,8 +16,10 @@ import (
 // It also implements optional interfaces for pre-validation, best practices,
 // cross-file validation, scoring, improvements, and batch post-processing.
 type SkillLinter struct {
-	RootPath string
-	Exclude  []string
+	deletedReferences map[string]bool
+	inputs            *runInputs
+	RootPath          string
+	Exclude           []string
 }
 
 // Compile-time interface compliance checks
@@ -143,7 +145,7 @@ func (l *SkillLinter) ValidateSpecific(data map[string]any, filePath, contents s
 
 // ValidateBestPractices implements BestPracticeValidator interface
 func (l *SkillLinter) ValidateBestPractices(filePath, contents string, data map[string]any) []cue.ValidationError {
-	return validateSkillBestPracticesWithExclude(filePath, contents, data, l.RootPath, l.Exclude)
+	return l.validateBestPractices(filePath, contents, data)
 }
 
 // ValidateCrossFile implements CrossFileValidatable interface
@@ -171,6 +173,10 @@ func (l *SkillLinter) PostProcessBatch(ctx *LinterContext, summary *LintSummary)
 	// Reference snapshots belong to this batch, while cycle reuse belongs to
 	// the original invocation context (not the reference-validator clone).
 	batch := &LinterContext{RootPath: ctx.RootPath, CrossValidator: ctx.CrossValidator.WithReferenceSnapshot(ctx.RootPath)}
+	if err := batch.CrossValidator.ReferenceSnapshotError(); err != nil {
+		summary.operationalErr = fmt.Errorf("discover skill references: %w", err)
+		return
+	}
 	issues := newSkillIssueIndex(summary)
 	issues.applyOrphanedSkills(batch)
 	issues.applyGhostTriggers(batch)

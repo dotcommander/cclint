@@ -3,6 +3,7 @@ package lint
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -710,5 +711,39 @@ func TestSkillLinterEnforcesSkillSchemaExtensions(t *testing.T) {
 	}
 	if summary.TotalErrors == 0 {
 		t.Fatal("expected schema extension error for missing effort field on skill")
+	}
+}
+
+func TestValidateSkillDirectorySkipsSymlinkedScriptsDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink test skipped on Windows")
+	}
+	t.Parallel()
+
+	root := t.TempDir()
+	skillDir := filepath.Join(root, "skills", "sample")
+	externalDir := filepath.Join(root, "external")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(externalDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(externalDir, "evil.sh"), []byte("echo hi\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(externalDir, filepath.Join(skillDir, "scripts")); err != nil {
+		t.Fatal(err)
+	}
+
+	skillPath := filepath.Join(skillDir, "SKILL.md")
+	contents := "---\nname: sample\ndescription: Sample skill.\n---\n"
+	if err := os.WriteFile(skillPath, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	issues := ValidateSkillDirectory(skillPath, contents)
+	if len(issues) != 0 {
+		t.Fatalf("expected 0 issues for symlinked scripts directory, got %+v", issues)
 	}
 }

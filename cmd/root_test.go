@@ -177,6 +177,7 @@ func TestRunGitLintStagedTakesPrecedenceOverDiff(t *testing.T) {
 }
 
 func TestRunGitLintRelevantDeletionRunsCrossFileValidation(t *testing.T) {
+	t.Run("same-path replacement", testGitRecreatedDeletion)
 	tests := []struct {
 		name     string
 		staged   bool
@@ -206,7 +207,7 @@ func TestRunGitLintRelevantDeletionRunsCrossFileValidation(t *testing.T) {
 			skill := "---\nname: deleted-skill\ndescription: A fixture skill used for deletion validation.\n---\n\n# Deleted Skill\n"
 			require.NoError(t, os.WriteFile(agentPath, []byte(agent), 0o600))
 			require.NoError(t, os.WriteFile(skillPath, []byte(skill), 0o600))
-			for _, args := range [][]string{{"add", "-f", "."}, {"commit", "-m", "add fixtures"}} {
+			for _, args := range [][]string{{"add", "-f", "."}, {"-c", "commit.gpgsign=false", "commit", "-m", "add fixtures"}} {
 				command := exec.Command("git", args...)
 				command.Dir = root
 				require.NoError(t, command.Run())
@@ -339,7 +340,7 @@ func TestGitLintUsesConfiguredRootAndReferenceScope(t *testing.T) {
 	// Out-of-root, excluded and non-component deletions leave the selection empty.
 	git("rm", "--cached", "--", "other/agents/sibling.md", "project/skills/audit-private-fixture/SKILL.md", "project/.claude/notes.md")
 	require.NoError(t, runGitLint(opts, cmd))
-	require.NoFileExists(t, report)
+	require.Empty(t, auditGitReport(t, report).Results)
 	require.Zero(t, exitCode)
 
 	git("reset", "-q", "HEAD")

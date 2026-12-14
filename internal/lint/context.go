@@ -17,15 +17,17 @@ import (
 // This follows the Single Responsibility Principle by centralizing
 // the initialization and discovery logic used by all linters.
 type LinterContext struct {
-	RootPath       string
-	Quiet          bool
-	Verbose        bool
-	NoCycleCheck   bool
-	Validator      *cue.Validator
-	Discoverer     *discovery.FileDiscovery
-	Files          []discovery.File
-	CrossValidator *crossfile.CrossFileValidator
-	Exclude        []string
+	inputs            *runInputs
+	deletedReferences map[string]bool
+	RootPath          string
+	Quiet             bool
+	Verbose           bool
+	NoCycleCheck      bool
+	Validator         *cue.Validator
+	Discoverer        *discovery.FileDiscovery
+	Files             []discovery.File
+	CrossValidator    *crossfile.CrossFileValidator
+	Exclude           []string
 	// Parallel enables concurrent per-file linting inside batch runs.
 	// Zero values mean sequential execution for all pre-existing callers.
 	Parallel    bool
@@ -43,6 +45,10 @@ type LinterOptions struct {
 	Concurrency                  int
 	SkipSchemaValidation         bool
 	SchemaExtensions             map[string]any
+	GitSelection                 bool
+	DeletedReferences            map[string]bool
+	inputs                       *runInputs
+	requiredTypes                map[discovery.FileType]bool
 }
 
 // NewLinterContext creates a new LinterContext with all dependencies initialized.
@@ -78,6 +84,8 @@ func NewLinterContextWithOptions(rootPath string, opts LinterOptions) (*LinterCo
 		rootPath = absRoot
 	}
 
+	inputs := opts.inputsOrDefault()
+
 	// Initialize validator unless schema validation is intentionally skipped.
 	var validator *cue.Validator
 	if !opts.SkipSchemaValidation {
@@ -89,27 +97,34 @@ func NewLinterContextWithOptions(rootPath string, opts LinterOptions) (*LinterCo
 				fmt.Fprintf(os.Stderr, "Warning: CUE schemas not loaded, using Go validation\n")
 			}
 		} else if len(opts.SchemaExtensions) > 0 {
-			if err := validator.LoadExtensions(rootPath, opts.SchemaExtensions); err != nil {
+			if err := validator.LoadExtensionsWithObserver(rootPath, opts.SchemaExtensions, inputs.add); err != nil {
 				return nil, fmt.Errorf("load schema extensions: %w", err)
 			}
 		}
 	}
 
 	// Initialize discoverer
-	discoverer := discovery.NewFileDiscovery(rootPath, opts.FollowSymlinks).WithExclude(opts.Exclude)
+	discoverer := inputs.discoverer(discovery.NewFileDiscovery(rootPath, opts.FollowSymlinks).WithExclude(opts.Exclude).WithOmittedPaths(opts.DeletedReferences))
 
-	// Discover all files
-	files, err := discoverer.DiscoverFiles()
+	// A nil requirement preserves full discovery for existing callers.
+	var files []discovery.File
+	var err error
+	if opts.requiredTypes == nil {
+		files, err = discoverer.DiscoverFiles()
+	} else {
+		files, err = discoverer.DiscoverFilesOfTypes(opts.requiredTypes)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("error discovering files: %w", err)
 	}
 
 	// Initialize cross-file validator
 	crossValidator := crossfile.NewCrossFileValidator(files, rootPath).WithReferencePolicy(crossfile.ReferencePolicy{
-		Exclude: opts.Exclude, FollowSymlinks: opts.FollowSymlinks,
+		Exclude: opts.Exclude, FollowSymlinks: opts.FollowSymlinks, ObserveInput: inputs.add, DeletedReferences: opts.DeletedReferences,
 	})
 
 	return &LinterContext{
+		inputs: inputs, deletedReferences: opts.DeletedReferences,
 		RootPath:       rootPath,
 		Quiet:          opts.Quiet,
 		Verbose:        opts.Verbose,
@@ -148,6 +163,7 @@ func (ctx *LinterContext) FilterFilesByType(fileType discovery.FileType) []disco
 // NewSummary creates an initialized LintSummary with the total file count.
 func (ctx *LinterContext) NewSummary(totalFiles int) *LintSummary {
 	return &LintSummary{
+		inputs:      ctx.inputs,
 		ProjectRoot: ctx.RootPath,
 		TotalFiles:  totalFiles,
 	}

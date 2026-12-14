@@ -12,38 +12,6 @@ import (
 	"github.com/dotcommander/cclint/internal/lint"
 )
 
-func TestLintOutcomeAdapters(t *testing.T) {
-	t.Parallel()
-	summary := &lint.LintSummary{
-		TotalErrors:      2,
-		TotalWarnings:    3,
-		TotalSuggestions: 4,
-	}
-	got := summaryLintOutcome(summary)
-	if got != (lintOutcome{errors: 2, warnings: 3, suggestions: 4}) {
-		t.Fatalf("summaryLintOutcome() = %+v", got)
-	}
-
-	result := &lint.Result{
-		TotalErrors:        5,
-		TotalWarnings:      6,
-		TotalSuggestions:   7,
-		BaselineIgnored:    8,
-		ErrorsIgnored:      9,
-		SuggestionsIgnored: 10,
-	}
-	got = fullLintOutcome(result)
-	want := lintOutcome{
-		errors:      5,
-		warnings:    6,
-		suggestions: 7,
-		baseline:    lint.IgnoredCounts{Total: 8, Errors: 9, Suggestions: 10},
-	}
-	if got != want {
-		t.Fatalf("fullLintOutcome() = %+v, want %+v", got, want)
-	}
-}
-
 func TestReportLintOutcomeAppliesPostLintClosureInOrder(t *testing.T) {
 	restoreStderr := captureStderr(t)
 
@@ -57,11 +25,8 @@ func TestReportLintOutcomeAppliesPostLintClosureInOrder(t *testing.T) {
 	}
 
 	cfg := &config.Config{Verbose: true}
-	outcome := lintOutcome{
-		errors:   1,
-		baseline: lint.IgnoredCounts{Total: 2, Errors: 1, Suggestions: 1},
-	}
-	err := reportLintOutcome(cfg, executionOptions{}, outcome, func() error {
+	result := &lint.Result{TotalErrors: 1, BaselineIgnored: 2, ErrorsIgnored: 1, SuggestionsIgnored: 1}
+	err := reportLintOutcome(cfg, executionOptions{}, result, func() error {
 		fmt.Fprintln(os.Stderr, "format")
 		return nil
 	})
@@ -97,7 +62,7 @@ func TestReportLintOutcomeReturnsFormatErrorBeforeFailurePolicy(t *testing.T) {
 	err := reportLintOutcome(
 		&config.Config{Quiet: true},
 		executionOptions{},
-		lintOutcome{errors: 1},
+		&lint.Result{TotalErrors: 1},
 		func() error { return formatErr },
 	)
 	if !errors.Is(err, formatErr) {

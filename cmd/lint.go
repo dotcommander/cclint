@@ -29,5 +29,5 @@ func runTypesLint(opts executionOptions, types []discovery.FileType) error {
 	if err != nil {
 		return err
 	}
-	return reportLintOutcome(cfg, opts, fullLintOutcome(result), func() error { return formatFullRunOutput(cfg, result) })
+	return reportLintOutcome(cfg, opts, result, func() error { return formatFullRunOutput(cfg, result) })
 }

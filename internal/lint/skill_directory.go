@@ -16,21 +16,65 @@ import (
 // ValidateSkillDirectory checks the skill's directory structure per agentskills.io spec.
 // This includes scripts/, references/, and assets/ subdirectories.
 func ValidateSkillDirectory(skillPath, contents string) []cue.ValidationError {
+	return NewSkillLinter().validateSkillDirectory(skillPath, contents)
+}
+
+// The same path policy applies to direct checks and the bundled text walk.
+// A staged deletion is literal and must not become a glob exclusion.
+func (l *SkillLinter) skipSkillPath(path string) bool {
+	if l.RootPath == "" || (len(l.Exclude) == 0 && len(l.deletedReferences) == 0) {
+		return false
+	}
+	root, err := filepath.Abs(l.RootPath)
+	if err != nil {
+		l.reportScanError(path, err)
+		return true
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		l.reportScanError(path, err)
+		return true
+	}
+	rel, err := filepath.Rel(root, abs)
+	if err != nil {
+		l.reportScanError(path, err)
+		return true
+	}
+	if !filepath.IsLocal(rel) {
+		return false
+	}
+	rel = filepath.ToSlash(rel)
+	return l.deletedReferences[rel] || discovery.IsExcluded(rel, l.Exclude)
+}
+
+func (l *SkillLinter) reportScanError(path string, err error) {
+	if err != nil && l.inputs != nil {
+		l.inputs.recordFailure(fmt.Errorf("scan skill path %s: %w", path, err))
+	}
+}
+
+func (l *SkillLinter) validateSkillDirectory(skillPath, contents string) []cue.ValidationError {
 	var issues []cue.ValidationError
 
 	skillDir := filepath.Dir(skillPath)
 
 	// Check scripts/ directory
 	scriptsDir := filepath.Join(skillDir, "scripts")
-	if stat, err := os.Stat(scriptsDir); err == nil && stat.IsDir() {
-		issues = append(issues, validateScriptsDirectory(scriptsDir, skillPath)...)
+	if !l.skipSkillPath(scriptsDir) {
+		if stat, err := os.Lstat(scriptsDir); err == nil {
+			if stat.IsDir() {
+				issues = append(issues, l.validateScriptsDirectory(scriptsDir)...)
+			}
+		} else if !os.IsNotExist(err) {
+			l.reportScanError(scriptsDir, err)
+		}
 	}
 
 	// Check for absolute paths in markdown links
 	issues = append(issues, validateRelativePaths(contents, skillPath)...)
 
 	// Check reference chain depth (markdown links to references that link to other references)
-	issues = append(issues, validateReferenceDepth(contents, skillDir, skillPath)...)
+	issues = append(issues, l.validateReferenceDepth(contents, skillDir, skillPath)...)
 
 	return issues
 }
@@ -43,13 +87,11 @@ var skillScriptExts = map[string]bool{
 }
 
 // validateScriptsDirectory checks scripts for shebangs and basic structure.
-func validateScriptsDirectory(scriptsDir, skillPath string) []cue.ValidationError {
+func (l *SkillLinter) validateScriptsDirectory(scriptsDir string) []cue.ValidationError {
 	var issues []cue.ValidationError
 
 	entries, err := os.ReadDir(scriptsDir)
-	if err != nil {
-		return issues
-	}
+	l.reportScanError(scriptsDir, err)
 
 	for _, entry := range entries {
 		if entry.IsDir() || !entry.Type().IsRegular() {
@@ -62,10 +104,16 @@ func validateScriptsDirectory(scriptsDir, skillPath string) []cue.ValidationErro
 		}
 
 		scriptPath := filepath.Join(scriptsDir, entry.Name())
+		if l.skipSkillPath(scriptPath) {
+			continue
+		}
+		l.inputs.add(scriptPath)
 		relPath := filepath.Join("scripts", entry.Name())
 
 		// Read only the first 2 bytes to check for a shebang without loading large files.
-		if header, ok := readScriptPrefix(scriptPath); ok && len(header) > 0 && !bytes.HasPrefix(header, []byte("#!")) {
+		if header, err := readScriptPrefix(scriptPath); err != nil {
+			l.reportScanError(scriptPath, err)
+		} else if len(header) > 0 && !bytes.HasPrefix(header, []byte("#!")) {
 			issues = append(issues, cue.ValidationError{
 				File:     scriptPath,
 				Message:  fmt.Sprintf("Script '%s' missing shebang (e.g., #!/usr/bin/env python3)", relPath),
@@ -76,7 +124,9 @@ func validateScriptsDirectory(scriptsDir, skillPath string) []cue.ValidationErro
 
 		// Check for executable permission on Unix-like systems
 		info, err := entry.Info()
-		if err == nil {
+		if err != nil {
+			l.reportScanError(scriptPath, err)
+		} else {
 			mode := info.Mode()
 			if mode&0111 == 0 && skillScriptExts[ext] {
 				issues = append(issues, cue.ValidationError{
@@ -92,22 +142,25 @@ func validateScriptsDirectory(scriptsDir, skillPath string) []cue.ValidationErro
 	return issues
 }
 
-func readScriptPrefix(scriptPath string) ([]byte, bool) {
+func readScriptPrefix(scriptPath string) ([]byte, error) {
 	f, err := os.Open(scriptPath)
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		return nil, false
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("expected a regular script")
 	}
 	var buf [2]byte
 	n, err := io.ReadFull(f, buf[:])
 	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
-		return nil, false
+		return nil, err
 	}
-	return buf[:n], true
+	return buf[:n], nil
 }
 
 // validateRelativePaths checks for absolute paths in markdown links.
@@ -146,7 +199,7 @@ func validateRelativePaths(contents, skillPath string) []cue.ValidationError {
 }
 
 // validateReferenceDepth checks for nested reference chains >1 level deep.
-func validateReferenceDepth(contents string, skillDir, skillPath string) []cue.ValidationError {
+func (l *SkillLinter) validateReferenceDepth(contents string, skillDir, skillPath string) []cue.ValidationError {
 	var issues []cue.ValidationError
 
 	// Extract markdown links to local files
@@ -169,7 +222,7 @@ func validateReferenceDepth(contents string, skillDir, skillPath string) []cue.V
 		}
 
 		// Check for nested references in the linked file
-		if nestedIssues := checkNestedReferences(linkPath, skillDir, skillPath, linkPattern); len(nestedIssues) > 0 {
+		if nestedIssues := l.checkNestedReferences(linkPath, skillDir, skillPath, linkPattern); len(nestedIssues) > 0 {
 			issues = append(issues, nestedIssues...)
 		}
 	}
@@ -199,7 +252,7 @@ func isSubdirIndexFile(linkPath string) bool {
 
 // checkNestedReferences checks if a referenced file contains links to other references/.
 // Returns validation errors for each nested reference chain found.
-func checkNestedReferences(linkPath, skillDir, skillPath string, linkPattern *regexp.Regexp) []cue.ValidationError {
+func (l *SkillLinter) checkNestedReferences(linkPath, skillDir, skillPath string, linkPattern *regexp.Regexp) []cue.ValidationError {
 	var issues []cue.ValidationError
 
 	// Files inside references/<subdir>/ are subdirectory index files. Their own
@@ -216,18 +269,32 @@ func checkNestedReferences(linkPath, skillDir, skillPath string, linkPattern *re
 	if !filepath.IsLocal(cleanLink) {
 		return issues
 	}
+	fullPath := filepath.Join(skillDir, cleanLink)
+	if l.skipSkillPath(fullPath) {
+		return issues
+	}
 	current := skillDir
 	for _, part := range strings.Split(cleanLink, string(filepath.Separator)) {
 		current = filepath.Join(current, part)
+		if current != fullPath && l.skipSkillPath(current) {
+			return issues
+		}
 		info, err := os.Lstat(current)
-		if err != nil || info.Mode()&os.ModeSymlink != 0 {
+		if err != nil {
+			if !os.IsNotExist(err) {
+				l.reportScanError(current, err)
+			}
+			return issues
+		}
+		if info.Mode()&os.ModeSymlink != 0 || (current == fullPath && !info.Mode().IsRegular()) {
 			return issues
 		}
 	}
 
-	fullPath := filepath.Join(skillDir, cleanLink)
+	l.inputs.add(fullPath)
 	refContent, _, err := discovery.ReadRegularFileBounded(fullPath, discovery.MaxComponentFileBytes)
 	if err != nil {
+		l.reportScanError(fullPath, err)
 		return issues
 	}
 

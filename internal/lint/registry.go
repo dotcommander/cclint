@@ -40,6 +40,30 @@ func DefaultLinters() []LinterEntry {
 	return linters
 }
 
+// referenceTypes returns the component types used by cross-file validation.
+func referenceTypes() map[discovery.FileType]bool {
+	return map[discovery.FileType]bool{
+		discovery.FileTypeAgent:   true,
+		discovery.FileTypeCommand: true,
+		discovery.FileTypeSkill:   true,
+	}
+}
+
+// requiredTypes includes reference dependencies when any reference-bearing linter runs.
+func requiredTypes(linters []LinterEntry) map[discovery.FileType]bool {
+	required := make(map[discovery.FileType]bool, len(linters))
+	references := referenceTypes()
+	for _, entry := range linters {
+		required[entry.FileType] = true
+		if references[entry.FileType] {
+			for fileType := range references {
+				required[fileType] = true
+			}
+		}
+	}
+	return required
+}
+
 // LinterForType returns the registered linter for a discovered file type.
 func LinterForType(fileType discovery.FileType) (LinterEntry, bool) {
 	for _, entry := range linterRegistry {
@@ -56,9 +80,13 @@ func lintStandalone(rootPath string, quiet, verbose, noCycleCheck bool, exclude 
 		return nil, fmt.Errorf("no linter for type %s", fileType)
 	}
 
-	ctx, err := NewLinterContext(rootPath, quiet, verbose, noCycleCheck, exclude)
+	ctx, err := NewLinterContextWithOptions(rootPath, LinterOptions{
+		Quiet: quiet, Verbose: verbose, NoCycleCheck: noCycleCheck, Exclude: exclude,
+		requiredTypes: requiredTypes([]LinterEntry{entry}),
+	})
 	if err != nil {
 		return nil, err
 	}
-	return lintBatch(ctx, entry.New(ctx.RootPath)), nil
+	summary := lintBatch(ctx, entry.New(ctx.RootPath))
+	return summary, summary.operationalErr
 }

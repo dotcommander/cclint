@@ -181,8 +181,10 @@ func (v *CrossFileValidator) hasUserSkillFile(name string) bool {
 		return false
 	}
 	for _, filename := range []string{"SKILL.md", "skill.md"} {
-		info, err := os.Stat(filepath.Join(v.userScopeSkillDir, name, filename))
+		path := filepath.Join(v.userScopeSkillDir, name, filename)
+		info, err := os.Stat(path)
 		if err == nil && info.Mode().IsRegular() {
+			v.observeInput(path)
 			return true
 		}
 	}

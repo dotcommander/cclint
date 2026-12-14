@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.67.0
+
+Includes 5 unreleased commits (2 features and 2 fixes).
+Changed 126 files (38 added, 88 modified, 0 removed).
+Includes 2 documentation files and 53 test files.
+
 ## v0.66.0 (2026-12-06)
 
 ### Added

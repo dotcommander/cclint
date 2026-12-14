@@ -779,3 +779,47 @@ func TestMarkdownFormatter_Separators(t *testing.T) {
 		t.Errorf("Expected at least 1 separator (---) in non-verbose mode, got %d", separatorCount)
 	}
 }
+
+func TestMarkdownFormatter_MemoryOnlyFindingsWhenTotalFilesZero(t *testing.T) {
+	const warningMsg = "CLAUDE.local.md exists but is not in .gitignore"
+	summary := &lint.LintSummary{
+		TotalFiles:    0,
+		TotalWarnings: 1,
+		StartTime:     time.Now(),
+		Results: []lint.LintResult{
+			{
+				File:    "CLAUDE.local.md",
+				Type:    "memory",
+				Success: true,
+				Warnings: []cue.ValidationError{
+					{
+						File:     "CLAUDE.local.md",
+						Message:  warningMsg,
+						Severity: "warning",
+						Source:   cue.SourceAnthropicDocs,
+					},
+				},
+			},
+		},
+	}
+
+	output := captureStdout(t, func() {
+		formatter := NewMarkdownFormatter(false, false, "")
+		if err := formatter.Format(summary); err != nil {
+			t.Fatalf("Format() error = %v", err)
+		}
+	})
+
+	if !strings.Contains(output, "### CLAUDE.local.md") {
+		t.Errorf("Output should contain %q, got:\n%s", "### CLAUDE.local.md", output)
+	}
+	if !strings.Contains(output, "#### Warnings") {
+		t.Errorf("Output should contain %q, got:\n%s", "#### Warnings", output)
+	}
+	if !strings.Contains(output, warningMsg) {
+		t.Errorf("Output should contain %q, got:\n%s", warningMsg, output)
+	}
+	if strings.Contains(output, "*No files found to validate.*") {
+		t.Errorf("Output should not contain %q, got:\n%s", "*No files found to validate.*", output)
+	}
+}

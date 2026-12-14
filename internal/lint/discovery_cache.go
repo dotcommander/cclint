@@ -13,6 +13,7 @@ import (
 // observed until a new cache is used. Symlink aliases remain separate keys.
 type DiscoveryCache struct {
 	mu      sync.Mutex
+	budget  *discovery.SourceBudget
 	results map[string]discoveryCacheResult
 }
 
@@ -33,7 +34,10 @@ func (dc *DiscoveryCache) Get(rootPath string) ([]discovery.File, error) {
 	if result, ok := dc.results[root]; ok {
 		return result.files, result.err
 	}
-	files, err := discovery.NewFileDiscovery(root, false).DiscoverFiles()
+	if dc.budget == nil {
+		dc.budget = discovery.NewSourceBudget(discovery.DefaultSourceLimit)
+	}
+	files, err := discovery.NewFileDiscovery(root, false).WithSourceBudget(dc.budget).DiscoverFilesOfTypes(referenceTypes())
 	if dc.results == nil {
 		dc.results = make(map[string]discoveryCacheResult)
 	}

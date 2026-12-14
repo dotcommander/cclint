@@ -22,6 +22,11 @@ func (r *Result) accumulateIgnored(ignored IgnoredCounts) {
 
 // FilterResults removes known issues and returns their counts by severity.
 func FilterResults(summary *LintSummary, b *baseline.Baseline) IgnoredCounts {
+	return FilterResultsWithBudget(summary, b.NewBudget())
+}
+
+// FilterResultsWithBudget shares the invocation's remaining matches across summaries.
+func FilterResultsWithBudget(summary *LintSummary, b *baseline.Budget) IgnoredCounts {
 	if b == nil {
 		return IgnoredCounts{} // No baseline, no filtering
 	}
@@ -33,17 +38,17 @@ func FilterResults(summary *LintSummary, b *baseline.Baseline) IgnoredCounts {
 		result := &summary.Results[i]
 
 		// Filter errors
-		filteredErrors, errign := filterIssues(result.Errors, b.IsKnown)
+		filteredErrors, errign := filterIssues(result.Errors, b.Consume)
 		result.Errors = filteredErrors
 		ignored.Errors += errign
 
 		// Filter warnings
-		filteredWarnings, warnign := filterIssues(result.Warnings, b.IsKnown)
+		filteredWarnings, warnign := filterIssues(result.Warnings, b.Consume)
 		result.Warnings = filteredWarnings
 		ignored.Warnings += warnign
 
 		// Filter suggestions
-		filteredSuggestions, suggign := filterIssues(result.Suggestions, b.IsKnown)
+		filteredSuggestions, suggign := filterIssues(result.Suggestions, b.Consume)
 		result.Suggestions = filteredSuggestions
 		ignored.Suggestions += suggign
 

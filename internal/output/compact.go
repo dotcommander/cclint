@@ -2,6 +2,7 @@ package output
 
 import (
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 // CompactFormatter formats output in a compact, summary-first style.
 // It collects all component results and displays them together.
 type CompactFormatter struct {
+	writer    io.Writer
 	quiet     bool
 	verbose   bool
 	colorize  bool
@@ -31,11 +33,11 @@ func NewCompactFormatter(quiet, verbose, _, _ bool, startTime time.Time) *Compac
 }
 
 // FormatAll formats multiple lint summaries in compact style.
-func (f *CompactFormatter) FormatAll(summaries []*lint.LintSummary) error {
+func (f CompactFormatter) FormatAll(summaries []*lint.LintSummary) error {
 	// Lip Gloss v2 emits ANSI even when stdout is redirected.
-	requestedColor := f.colorize
-	f.colorize = requestedColor && f.isTTY()
-	defer func() { f.colorize = requestedColor }()
+	w := NewCheckedWriter(f.writer)
+	f.colorize = f.colorize && w.isTTY()
+	f.writer = w
 	if f.quiet {
 		return nil
 	}
@@ -71,7 +73,7 @@ func (f *CompactFormatter) FormatAll(summaries []*lint.LintSummary) error {
 		// Verbose: print full component table + errors + suggestions + summary
 		maxNameLen, maxCountLen := f.calculateColumnWidths(summaries)
 
-		fmt.Println()
+		fmt.Fprintln(f.writer)
 		for _, s := range summaries {
 			if s.TotalFiles == 0 && s.TotalErrors == 0 && s.TotalWarnings == 0 && s.TotalSuggestions == 0 {
 				continue
@@ -102,11 +104,11 @@ func (f *CompactFormatter) FormatAll(summaries []*lint.LintSummary) error {
 	for _, s := range summaries {
 		for _, r := range s.Results {
 			for _, warning := range r.Warnings {
-				fmt.Printf("warning: %s: %s\n", warning.File, warning.Message)
+				fmt.Fprintf(f.writer, "warning: %s: %s\n", warning.File, warning.Message)
 			}
 		}
 	}
-	return nil
+	return w.Err()
 }
 
 // calculateColumnWidths computes the maximum name and count column widths.
@@ -160,13 +162,13 @@ type statusLineParams struct {
 // printStatusLine prints a single status line with appropriate styling.
 func (f *CompactFormatter) printStatusLine(p statusLineParams) {
 	if f.colorize {
-		fmt.Printf("  %s %s%s  %s\n",
+		fmt.Fprintf(f.writer, "  %s %s%s  %s\n",
 			p.style.Render(p.icon),
 			p.dimStyle.Render(p.name),
 			p.padding,
 			p.style.Render(p.text))
 	} else {
-		fmt.Printf("  %s %s%s  %s\n", p.icon, p.name, p.padding, p.text)
+		fmt.Fprintf(f.writer, "  %s %s%s  %s\n", p.icon, p.name, p.padding, p.text)
 	}
 }
 
@@ -199,11 +201,11 @@ func (f *CompactFormatter) printAllErrors(allErrors []errorEntry, boldStyle, red
 		return
 	}
 
-	fmt.Println()
+	fmt.Fprintln(f.writer)
 	if f.colorize {
-		fmt.Println(boldStyle.Render("Errors:"))
+		fmt.Fprintln(f.writer, boldStyle.Render("Errors:"))
 	} else {
-		fmt.Println("Errors:")
+		fmt.Fprintln(f.writer, "Errors:")
 	}
 
 	// Group errors by file
@@ -212,9 +214,9 @@ func (f *CompactFormatter) printAllErrors(allErrors []errorEntry, boldStyle, red
 		if e.file != currentFile {
 			currentFile = e.file
 			if f.colorize {
-				fmt.Printf("  %s\n", redStyle.Render(e.file))
+				fmt.Fprintf(f.writer, "  %s\n", redStyle.Render(e.file))
 			} else {
-				fmt.Printf("  %s\n", e.file)
+				fmt.Fprintf(f.writer, "  %s\n", e.file)
 			}
 		}
 		f.printError(e.err, "error")
@@ -227,18 +229,18 @@ func (f *CompactFormatter) printAllSuggestions(allSuggestions []errorEntry, dimS
 		return
 	}
 
-	fmt.Println()
+	fmt.Fprintln(f.writer)
 	if f.colorize {
-		fmt.Println(dimStyle.Render("Suggestions:"))
+		fmt.Fprintln(f.writer, dimStyle.Render("Suggestions:"))
 	} else {
-		fmt.Println("Suggestions:")
+		fmt.Fprintln(f.writer, "Suggestions:")
 	}
 
 	currentFile := ""
 	for _, e := range allSuggestions {
 		if e.file != currentFile {
 			currentFile = e.file
-			fmt.Printf("  %s\n", e.file)
+			fmt.Fprintf(f.writer, "  %s\n", e.file)
 		}
 		f.printError(e.err, "suggestion")
 	}
@@ -265,9 +267,9 @@ func (f *CompactFormatter) printError(err cue.ValidationError, severity string) 
 
 	msg := err.Message
 	if f.colorize {
-		fmt.Printf("%s%s\n", prefix, style.Render(msg))
+		fmt.Fprintf(f.writer, "%s%s\n", prefix, style.Render(msg))
 	} else {
-		fmt.Printf("%s%s\n", prefix, msg)
+		fmt.Fprintf(f.writer, "%s%s\n", prefix, msg)
 	}
 }
 

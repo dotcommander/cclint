@@ -18,10 +18,10 @@ func TestCorrectedNormalizationAndLegacyIdentity(t *testing.T) {
 	}
 	issue := cue.ValidationError{File: "agents/a.md", Source: "schema", Message: `invalid 'x', 12 times`}
 	fresh := CreateBaseline([]cue.ValidationError{issue})
-	if fresh.Version != "1.1" || !fresh.IsKnown(issue) {
+	if fresh.Version != "1.2" || !fresh.IsKnown(issue) {
 		t.Fatal("new baseline must match corrected fingerprint")
 	}
-	legacy := &Baseline{Version: "1.0", index: map[string]bool{legacyFingerprint(issue): true}}
+	legacy := &Baseline{Version: "1.0", index: map[string]int{legacyFingerprint(issue): 1}}
 	if !legacy.IsKnown(issue) {
 		t.Fatal("same-file legacy fingerprint must match")
 	}

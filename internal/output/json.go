@@ -3,15 +3,19 @@ package output
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/dotcommander/cclint/internal/cue"
 	"github.com/dotcommander/cclint/internal/lint"
+	"github.com/dotcommander/cclint/internal/publication"
 	"github.com/dotcommander/cclint/internal/textutil"
 )
 
 // JSONFormatter formats output as JSON
 type JSONFormatter struct {
+	Destination      *publication.Destination
+	writer           io.Writer
 	quiet            bool
 	indent           bool
 	outputFile       string
@@ -145,15 +149,15 @@ func (f *JSONFormatter) writeJSON(report JSONReport) error {
 		return fmt.Errorf("error marshaling JSON: %w", err)
 	}
 
-	if f.outputFile != "" {
-		if writeErr := writeReport(f.outputFile, jsonBytes); writeErr != nil {
+	if f.Destination != nil || f.outputFile != "" {
+		if writeErr := writeBoundReport(f.Destination, f.outputFile, jsonBytes); writeErr != nil {
 			return fmt.Errorf("error writing to file %s: %w", f.outputFile, writeErr)
 		}
 		return nil
 	}
 
-	fmt.Println(string(jsonBytes))
-	return nil
+	_, err = NewCheckedWriter(f.writer).Write(append(jsonBytes, '\n'))
+	return err
 }
 
 // JSONReport represents the complete JSON report structure

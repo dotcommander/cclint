@@ -10,8 +10,7 @@ import (
 // Identical content produces no output; otherwise the actual filename headers
 // are followed by one "- <old>" or "+ <new>" line per edit. Equal lines are
 // omitted, unmatched intervals render deletions before insertions, and
-// alignment uses Hirschberg's linear-space LCS so single insertions or
-// deletions never mislabel the unchanged suffix.
+// large replacements skip LCS alignment after trimming common borders.
 func Diff(original, formatted, filename string) string {
 	if original == formatted {
 		return ""
@@ -24,6 +23,12 @@ func Diff(original, formatted, filename string) string {
 	return buf.String()
 }
 
+const maxAlignmentPairs = 4_000_000
+
+func exceedsAlignmentLimit(oldCount, newCount int) bool {
+	return newCount > 0 && oldCount > maxAlignmentPairs/newCount
+}
+
 // writeLineEdits aligns two line slices, keeping the strings.Split newline
 // representation: terminal empty fields and CR bytes are ordinary lines.
 func writeLineEdits(buf *bytes.Buffer, origLines, fmtLines []string) {
@@ -31,6 +36,11 @@ func writeLineEdits(buf *bytes.Buffer, origLines, fmtLines []string) {
 	origLines, fmtLines = origLines[prefix:], fmtLines[prefix:]
 	suffix := commonSuffixLength(origLines, fmtLines)
 	origLines, fmtLines = origLines[:len(origLines)-suffix], fmtLines[:len(fmtLines)-suffix]
+	if exceedsAlignmentLimit(len(origLines), len(fmtLines)) {
+		writeOps(buf, "-", origLines)
+		writeOps(buf, "+", fmtLines)
+		return
+	}
 	alignEdits(buf, origLines, fmtLines)
 }
 
@@ -40,6 +50,8 @@ func alignEdits(buf *bytes.Buffer, origLines, fmtLines []string) {
 	switch {
 	case len(origLines) == 0:
 		writeOps(buf, "+", fmtLines)
+	case len(fmtLines) == 0:
+		writeOps(buf, "-", origLines)
 	case len(origLines) == 1:
 		alignSingle(buf, origLines[0], fmtLines)
 	default:

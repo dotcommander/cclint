@@ -5,9 +5,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/dotcommander/cclint/internal/discovery"
 )
 
 func writeFailClosedConfig(t *testing.T, path, contents string) {
@@ -138,5 +141,37 @@ func TestLoadConfigSelectedConfigAndDefaults(t *testing.T) {
 	}
 	if !config.RootExplicit || config.Root != root || config.Format != formatMarkdown || !config.Quiet || config.Concurrency != 10 {
 		t.Fatalf("selected config did not retain overrides and defaults: %+v", config)
+	}
+}
+
+func TestLoadConfigRejectsOversizedFile(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	selected := filepath.Join(root, ".cclintrc.json")
+	writeFailClosedConfig(t, selected, "")
+	if err := os.Truncate(selected, discovery.MaxComponentFileBytes+1); err != nil {
+		t.Fatal(err)
+	}
+
+	config, err := LoadConfig(root)
+	if config != nil || err == nil || !strings.Contains(err.Error(), selected) || !errors.Is(err, discovery.ErrFileTooLarge) {
+		t.Fatalf("LoadConfig() = (%v, %v), want path-bearing ErrFileTooLarge", config, err)
+	}
+}
+
+func TestLoadConfigRejectsNonRegularDevice(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX /dev/zero unavailable on Windows")
+	}
+	t.Parallel()
+	root := t.TempDir()
+	selected := filepath.Join(root, ".cclintrc.json")
+	if err := os.Symlink("/dev/zero", selected); err != nil {
+		t.Skipf("symlink to /dev/zero unavailable: %v", err)
+	}
+
+	config, err := LoadConfig(root)
+	if config != nil || err == nil || !strings.Contains(err.Error(), selected) || !errors.Is(err, discovery.ErrNonRegularFile) {
+		t.Fatalf("LoadConfig() = (%v, %v), want path-bearing ErrNonRegularFile", config, err)
 	}
 }

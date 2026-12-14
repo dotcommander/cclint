@@ -13,6 +13,7 @@ package lint
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 
@@ -306,19 +307,22 @@ func categorizeIssues(result *LintResult, issues []cue.ValidationError) {
 // lintComponent is the generic single-file linting function.
 // It orchestrates the linting pipeline using a ComponentLinter.
 func lintComponent(ctx *SingleFileLinterContext, linter ComponentLinter) LintResult {
+	if _, ok := linter.(CrossFileValidatable); !ok {
+		return lintFileCore(ctx.File.RelPath, ctx.File.Contents, linter, ctx.Validator, nil)
+	}
 	crossValidator := ctx.EnsureCrossFileValidator()
 	result := lintFileCore(ctx.File.RelPath, ctx.File.Contents, linter, ctx.Validator, crossValidator)
 
-	// Add info message if cross-file validation was skipped
-	if crossValidator == nil && !ctx.Quiet {
+	// Discovery failures are operational errors attributed to the selected file.
+	if crossValidator == nil {
 		message := "Cross-file validation skipped (could not discover project files)"
 		if ctx.crossLoadErr != nil {
 			message = fmt.Sprintf("Cross-file validation skipped: %v", ctx.crossLoadErr)
 		}
-		result.Suggestions = append(result.Suggestions, cue.ValidationError{
+		result.Errors = append(result.Errors, cue.ValidationError{
 			File:     ctx.File.RelPath,
 			Message:  message,
-			Severity: cue.SeverityInfo,
+			Severity: cue.SeverityError,
 			Source:   cue.SourceCClintObserve,
 		})
 	}
@@ -335,9 +339,7 @@ type BatchPostProcessor interface {
 // lintBatch is the generic batch linting function.
 // It orchestrates batch linting using a ComponentLinter.
 func lintBatch(ctx *LinterContext, linter ComponentLinter) *LintSummary {
-	if sl, ok := linter.(*SkillLinter); ok && len(sl.Exclude) == 0 && len(ctx.Exclude) > 0 {
-		sl.Exclude = ctx.Exclude
-	}
+	observeDependencies(linter, ctx.inputs, ctx.Exclude, ctx.deletedReferences)
 	files := ctx.FilterFilesByType(linter.FileType())
 	summary := ctx.NewSummary(len(files))
 	summary.ComponentType = linter.Type()
@@ -364,6 +366,9 @@ func lintBatch(ctx *LinterContext, linter ComponentLinter) *LintSummary {
 		pp.PostProcessBatch(ctx, summary)
 	}
 
+	if err := ctx.inputs.scanFailure(); err != nil {
+		summary.operationalErr = errors.Join(summary.operationalErr, err)
+	}
 	recalculateTotals(summary)
 	return summary
 }

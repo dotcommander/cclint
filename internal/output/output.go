@@ -7,6 +7,7 @@ import (
 
 	"github.com/dotcommander/cclint/internal/config"
 	"github.com/dotcommander/cclint/internal/lint"
+	"github.com/dotcommander/cclint/internal/publication"
 )
 
 const (
@@ -23,6 +24,11 @@ type summaryFormatter interface {
 
 // FormatSummary formats one lint summary using the configured output format.
 func FormatSummary(cfg *config.Config, summary *lint.LintSummary) error {
+	return FormatSummaryTo(cfg, summary, nil)
+}
+
+// FormatSummaryTo publishes a single summary to an approved destination.
+func FormatSummaryTo(cfg *config.Config, summary *lint.LintSummary, dest *publication.Destination) error {
 	if cfg.Quiet {
 		return nil
 	}
@@ -31,31 +37,33 @@ func FormatSummary(cfg *config.Config, summary *lint.LintSummary) error {
 	}
 	summary.ProjectRoot = cfg.Root
 
-	formatter, err := newSummaryFormatter(cfg)
+	formatter, err := newSummaryFormatter(cfg, dest)
 	if err != nil {
 		return err
 	}
-	if console, ok := formatter.(*ConsoleFormatter); ok && cfg.Output != "" {
+	if console, ok := formatter.(*ConsoleFormatter); ok && (dest != nil || cfg.Output != "") {
 		var buffer bytes.Buffer
 		console.writer = &buffer
 		if err := console.Format(summary); err != nil {
 			return err
 		}
-		return writeReport(cfg.Output, buffer.Bytes())
+		return writeBoundReport(dest, cfg.Output, buffer.Bytes())
 	}
 	return formatter.Format(summary)
 }
 
-func newSummaryFormatter(cfg *config.Config) (summaryFormatter, error) {
+func newSummaryFormatter(cfg *config.Config, dest *publication.Destination) (summaryFormatter, error) {
 	switch cfg.Format {
 	case formatConsole:
 		return NewConsoleFormatter(cfg.Quiet, cfg.Verbose, cfg.ShowScores, cfg.ShowImprovements), nil
 	case formatJSON:
 		formatter := NewJSONFormatterWithVersion(cfg.Quiet, true, cfg.Output, cfg.Version)
+		formatter.Destination = dest
 		formatter.showImprovements = cfg.ShowImprovements
 		return formatter, nil
 	case formatMarkdown:
 		formatter := NewMarkdownFormatter(cfg.Quiet, cfg.Verbose, cfg.Output)
+		formatter.Destination = dest
 		formatter.showImprovements = cfg.ShowImprovements
 		return formatter, nil
 	default:
@@ -66,7 +74,12 @@ func newSummaryFormatter(cfg *config.Config) (summaryFormatter, error) {
 // FormatAll preserves compact console output and uses one report envelope for
 // machine formats, with component types retained on each result.
 func FormatAll(cfg *config.Config, summaries []*lint.LintSummary, startTime time.Time) error {
-	if cfg.Format != formatConsole || cfg.Output != "" || cfg.ShowScores || cfg.ShowImprovements {
+	return FormatAllTo(cfg, summaries, startTime, nil)
+}
+
+// FormatAllTo publishes combined results to an approved destination.
+func FormatAllTo(cfg *config.Config, summaries []*lint.LintSummary, startTime time.Time, dest *publication.Destination) error {
+	if dest != nil || cfg.Format != formatConsole || cfg.Output != "" || cfg.ShowScores || cfg.ShowImprovements {
 		combined := &lint.LintSummary{StartTime: startTime, ProjectRoot: cfg.Root}
 		for _, summary := range summaries {
 			combined.Results = append(combined.Results, summary.Results...)
@@ -77,7 +90,7 @@ func FormatAll(cfg *config.Config, summaries []*lint.LintSummary, startTime time
 			combined.TotalWarnings += summary.TotalWarnings
 			combined.TotalSuggestions += summary.TotalSuggestions
 		}
-		return FormatSummary(cfg, combined)
+		return FormatSummaryTo(cfg, combined, dest)
 	}
 	return NewCompactFormatter(cfg.Quiet, cfg.Verbose, cfg.ShowScores, cfg.ShowImprovements, startTime).FormatAll(summaries)
 }

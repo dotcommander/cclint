@@ -1,12 +1,17 @@
 package baseline
 
 import (
+	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/dotcommander/cclint/internal/cue"
+	"github.com/dotcommander/cclint/internal/discovery"
 )
 
 func TestCreateBaseline(t *testing.T) {
@@ -23,7 +28,7 @@ func TestCreateBaseline(t *testing.T) {
 			Severity: "error",
 			Source:   "anthropic-docs",
 		},
-		// Duplicate issue - should be deduplicated
+		// A repeated issue must add another accepted occurrence.
 		{
 			File:     "agents/test-agent.md",
 			Message:  "Name 'test-agent' doesn't match filename 'other-name'",
@@ -34,12 +39,12 @@ func TestCreateBaseline(t *testing.T) {
 
 	baseline := CreateBaseline(issues)
 
-	if baseline.Version != "1.1" {
-		t.Errorf("Expected version 1.1, got %s", baseline.Version)
+	if baseline.Version != "1.2" {
+		t.Errorf("Expected version 1.2, got %s", baseline.Version)
 	}
 
-	if len(baseline.Fingerprints) != 2 {
-		t.Errorf("Expected 2 unique fingerprints, got %d", len(baseline.Fingerprints))
+	if len(baseline.Fingerprints) != 3 || !slices.IsSorted(baseline.Fingerprints) {
+		t.Errorf("Expected 3 sorted fingerprints, got %d", len(baseline.Fingerprints))
 	}
 
 	// Check index is built
@@ -242,5 +247,73 @@ func TestRefreshPublishesNewBaselineAtomically(t *testing.T) {
 	got, err = LoadBaseline(path)
 	if err != nil || got.Version != CreateBaseline(nil).Version {
 		t.Fatalf("new snapshot: %+v, %v", got, err)
+	}
+}
+
+func TestSaveBaselineRejectsSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks require elevated privileges on Windows")
+	}
+
+	victimDir := t.TempDir()
+	victimPath := filepath.Join(victimDir, "victim.txt")
+	want := []byte("original victim content")
+	if err := os.WriteFile(victimPath, want, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	linkDir := t.TempDir()
+	linkPath := filepath.Join(linkDir, "baseline.json")
+	if err := os.Symlink(victimPath, linkPath); err != nil {
+		t.Fatal(err)
+	}
+
+	err := CreateBaseline(nil).SaveBaseline(linkPath)
+	if err == nil {
+		t.Fatal("expected SaveBaseline to reject symlink")
+	}
+
+	got, err := os.ReadFile(victimPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("victim file modified: got %q, want %q", got, want)
+	}
+}
+
+func TestLoadBaselineRejectsOversizedFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "oversized.json")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(discovery.MaxComponentFileBytes + 1); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = LoadBaseline(path)
+	if !errors.Is(err, discovery.ErrFileTooLarge) {
+		t.Fatalf("expected ErrFileTooLarge, got %v", err)
+	}
+}
+
+func TestLoadBaselineRejectsNonRegularFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks and /dev/zero not applicable on Windows")
+	}
+
+	path := filepath.Join(t.TempDir(), "baseline.json")
+	if err := os.Symlink("/dev/zero", path); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := LoadBaseline(path)
+	if !errors.Is(err, discovery.ErrNonRegularFile) {
+		t.Fatalf("expected ErrNonRegularFile, got %v", err)
 	}
 }

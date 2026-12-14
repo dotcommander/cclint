@@ -2,24 +2,37 @@ package cmd
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/dotcommander/cclint/internal/discovery"
 	"github.com/dotcommander/cclint/internal/format"
+	"github.com/dotcommander/cclint/internal/output"
 )
 
 type fmtCommand struct {
-	Check bool     `help:"Exit 1 if files would change."`
-	Write bool     `short:"w" help:"Write changes in place."`
-	Diff  bool     `help:"Show diff of what would change."`
-	Files []string `name:"file" help:"Explicit file path to format (relative to an explicit project root, otherwise cwd)."`
-	Type  string   `short:"t" help:"Force component type."`
-	Args  []string `arg:"" optional:"" name:"files"`
+	stdout io.Writer
+	Check  bool     `help:"Exit 1 if files would change."`
+	Write  bool     `short:"w" help:"Write changes in place."`
+	Diff   bool     `help:"Show diff of what would change."`
+	Files  []string `name:"file" help:"Explicit file path to format (relative to an explicit project root, otherwise cwd)."`
+	Type   string   `short:"t" help:"Force component type."`
+	Args   []string `arg:"" optional:"" name:"files"`
 }
 
 func (cmd *fmtCommand) Run(opts executionOptions) error { return runFmt(opts, cmd) }
+
+func (cmd *fmtCommand) printf(pattern string, args ...any) error {
+	w := cmd.stdout
+	if w == nil {
+		w = os.Stdout
+	}
+	out := output.NewCheckedWriter(w)
+	fmt.Fprintf(out, pattern, args...)
+	return out.Err()
+}
 
 func runFmt(opts executionOptions, cmd *fmtCommand) error {
 	// Load configuration
@@ -52,24 +65,23 @@ func runFmt(opts executionOptions, cmd *fmtCommand) error {
 		return fmt.Errorf("no files to format")
 	}
 
-	// Format each file, collecting results
-	var needsFormatting []string
-	totalFiles := len(filesToFormat)
-
+	changedCount := 0
 	for _, filePath := range filesToFormat {
 		changed, fmtErr := formatOneFile(opts, cmd, filePath, cfg.Root)
 		if fmtErr != nil {
 			return fmtErr
 		}
 		if changed {
-			needsFormatting = append(needsFormatting, filePath)
+			changedCount++
 		}
 	}
 
-	printFmtSummary(opts, cmd, totalFiles, len(needsFormatting))
+	if err := printFmtSummary(opts, cmd, len(filesToFormat), changedCount); err != nil {
+		return err
+	}
 
 	// Check mode: exit 1 if files need formatting
-	if cmd.Check && len(needsFormatting) > 0 {
+	if cmd.Check && changedCount > 0 {
 		exitFunc(1)
 	}
 
@@ -117,7 +129,7 @@ func formatOneFile(opts executionOptions, cmd *fmtCommand, filePath, root string
 
 	if original.text == formatted {
 		if boolValue(opts.verbose) {
-			fmt.Printf("%s already formatted\n", filePath)
+			return false, cmd.printf("%s already formatted\n", filePath)
 		}
 		return false, nil
 	}
@@ -148,19 +160,22 @@ func emitFormatted(opts executionOptions, cmd *fmtCommand, logicalPath, displayP
 	switch {
 	case cmd.Check:
 		if !boolValue(opts.quiet) {
-			fmt.Printf("%s needs formatting\n", displayPath)
+			return cmd.printf("%s needs formatting\n", displayPath)
 		}
 	case cmd.Diff:
-		fmt.Print(format.Diff(original.text, formatted, displayPath))
+		return cmd.printf("%s", format.Diff(original.text, formatted, displayPath))
 	case cmd.Write:
-		if err := replaceFormattedFile(logicalPath, original, formatted, os.Rename); err != nil {
+		recovery, err := replaceFormattedFile(logicalPath, original, formatted, exchangeFormatFiles)
+		if err != nil {
 			return fmt.Errorf("error writing %s: %w", displayPath, err)
 		}
 		if !boolValue(opts.quiet) {
-			fmt.Printf("Formatted %s\n", displayPath)
+			if err := cmd.printf("Formatted %s (recovery file retained at %s)\n", displayPath, recovery); err != nil {
+				return fmt.Errorf("formatted %s, recovery file retained at %s, failed to print confirmation: %w", displayPath, recovery, err)
+			}
 		}
 	default:
-		fmt.Print(formatted)
+		return cmd.printf("%s", formatted)
 	}
 	return nil
 }
@@ -180,62 +195,82 @@ func readFormatSource(path string) (formatSource, error) {
 }
 
 // replaceFormattedFile prepares the complete replacement beside the original.
-// All fallible writes finish before rename, so a failed operation preserves the
-// original bytes. Resolve links first to preserve an explicitly selected link.
-func replaceFormattedFile(path string, original formatSource, content string, rename func(string, string) error) error {
+// Resolve links first to preserve an explicitly selected link. Exchange keeps the
+// displaced inode under its recovery name so an editor with an open descriptor
+// can still save to it after the formatter returns.
+func replaceFormattedFile(path string, original formatSource, content string, exchange func(string, string) error) (string, error) {
 	target, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return err
+		return "", err
 	}
 	info, err := os.Stat(target)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if !os.SameFile(info, original.info) {
-		return fmt.Errorf("%s changed during formatting", path)
+		return "", fmt.Errorf("%s changed during formatting", path)
 	}
-	temporary, err := os.CreateTemp(filepath.Dir(target), ".cclint-fmt-*")
+	temporary, err := os.CreateTemp(filepath.Dir(target), ".cclint-recovery-*")
 	if err != nil {
-		return err
+		return "", err
 	}
-	defer os.Remove(temporary.Name())
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(temporary.Name())
+		}
+	}()
 	defer temporary.Close()
 	if _, err := temporary.WriteString(content); err != nil {
-		return err
+		return "", err
 	}
 	if err := temporary.Chmod(info.Mode()); err != nil {
-		return err
+		return "", err
 	}
 	if err := temporary.Sync(); err != nil {
-		return err
+		return "", err
 	}
 	if err := temporary.Close(); err != nil {
-		return err
+		return "", err
 	}
 	current, err := readFormatSource(path)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if !os.SameFile(original.info, current.info) || current.text != original.text || current.info.Mode() != info.Mode() {
-		return fmt.Errorf("%s changed during formatting", path)
+	if !os.SameFile(original.info, current.info) || current.text != original.text || current.info.Mode() != original.info.Mode() {
+		return "", fmt.Errorf("%s changed during formatting", path)
 	}
-	return rename(temporary.Name(), target)
+	if err := exchange(temporary.Name(), target); err != nil {
+		return "", fmt.Errorf("cannot exchange formatted file %s: %w", path, err)
+	}
+	// After exchange this path holds user data, so never clean it up.
+	cleanup = false
+	displacedInfo, err := os.Lstat(temporary.Name())
+	if err != nil || !os.SameFile(original.info, displacedInfo) {
+		return temporary.Name(), fmt.Errorf("%s changed during formatting, displaced file retained at %s", path, temporary.Name())
+	}
+	displaced, err := readFormatSource(temporary.Name())
+	if err != nil {
+		return temporary.Name(), fmt.Errorf("cannot verify displaced file for %s, recovery file retained at %s: %w", path, temporary.Name(), err)
+	}
+	if !os.SameFile(original.info, displaced.info) || displaced.text != original.text || displaced.info.Mode() != original.info.Mode() {
+		return temporary.Name(), fmt.Errorf("%s changed during formatting, displaced file retained at %s", path, temporary.Name())
+	}
+	return temporary.Name(), nil
 }
 
 // printFmtSummary prints the formatting summary when multiple files were processed.
-func printFmtSummary(opts executionOptions, cmd *fmtCommand, totalFiles, changedCount int) {
+func printFmtSummary(opts executionOptions, cmd *fmtCommand, totalFiles, changedCount int) error {
 	if boolValue(opts.quiet) || totalFiles <= 1 {
-		return
+		return nil
 	}
 
 	if changedCount == 0 {
-		fmt.Printf("\nAll %d files already formatted\n", totalFiles)
-		return
+		return cmd.printf("\nAll %d files already formatted\n", totalFiles)
 	}
 
 	if cmd.Write {
-		fmt.Printf("\nFormatted %d of %d files\n", changedCount, totalFiles)
-	} else {
-		fmt.Printf("\n%d of %d files need formatting\n", changedCount, totalFiles)
+		return cmd.printf("\nFormatted %d of %d files\n", changedCount, totalFiles)
 	}
+	return cmd.printf("\n%d of %d files need formatting\n", changedCount, totalFiles)
 }

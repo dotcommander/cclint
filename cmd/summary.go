@@ -77,7 +77,7 @@ func runSummary(opts executionOptions) error {
 		return fmt.Errorf("error building summary: %w", err)
 	}
 
-	return reportLintOutcome(cfg, opts, fullLintOutcome(result), func() error {
+	return reportLintOutcome(cfg, opts, result, func() error {
 		if cfg.Quiet {
 			return nil
 		}
@@ -108,8 +108,7 @@ func runSummary(opts executionOptions) error {
 			return summary.LowestScoring[i].Score < summary.LowestScoring[j].Score
 		})
 
-		printSummaryReport(summary)
-		return nil
+		return printSummaryReport(summary)
 	})
 }
 

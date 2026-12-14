@@ -15,20 +15,12 @@ func TestGitSelectionSkipsNonComponentFiles(t *testing.T) {
 	t.Parallel()
 	// A child owns the command exit boundary; parallel tests never replace exitFunc.
 	if root := os.Getenv("CCLINT_GIT_SELECTION_TEST_ROOT"); root != "" {
-		docsOnly := os.Getenv("CCLINT_GIT_SELECTION_TEST_MODE") == "docs-only"
 		staged, diff := false, true
 		format := "json"
 		report := os.Getenv("CCLINT_GIT_SELECTION_TEST_REPORT")
 		if err := runGitLint(executionOptions{root: &root, format: &format, output: &report}, &lintCommand{Staged: &staged, Diff: &diff}); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
-		}
-		if docsOnly {
-			// The docs-only changeset ends at "No files to lint" before a report is written.
-			if _, err := os.Stat(report); err == nil {
-				fmt.Fprintf(os.Stderr, "unexpected report for docs-only changeset: %s\n", report)
-				os.Exit(3)
-			}
 		}
 		os.Exit(0)
 	}
@@ -85,14 +77,15 @@ func TestGitSelectionSkipsNonComponentFiles(t *testing.T) {
 	if out, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("fixture git checkout: %v, %s", err, out)
 	}
-	runGitSelectionChild(t, root, "docs-only")
+	assertEmptyGitReport(t, runGitSelectionChild(t, root, "docs-only"))
 }
 
 func runGitSelectionChild(t *testing.T, root, mode string) string {
 	t.Helper()
 	reportPath := filepath.Join(t.TempDir(), "report.json")
+	requireWriteFile(t, reportPath, "stale report")
 	child := exec.Command(os.Args[0], "-test.run=^TestGitSelectionSkipsNonComponentFiles$")
-	child.Env = append(os.Environ(), "CCLINT_GIT_SELECTION_TEST_ROOT="+root, "CCLINT_GIT_SELECTION_TEST_MODE="+mode, "CCLINT_GIT_SELECTION_TEST_REPORT="+reportPath)
+	child.Env = append(os.Environ(), "CCLINT_GIT_SELECTION_TEST_ROOT="+root, "CCLINT_GIT_SELECTION_TEST_REPORT="+reportPath)
 	if out, err := child.CombinedOutput(); err != nil {
 		t.Fatalf("Git %s child should pass: %v, %s", mode, err, out)
 	}

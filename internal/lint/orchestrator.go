@@ -2,6 +2,7 @@
 package lint
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"github.com/dotcommander/cclint/internal/config"
 	"github.com/dotcommander/cclint/internal/cue"
 	"github.com/dotcommander/cclint/internal/discovery"
+	"github.com/dotcommander/cclint/internal/publication"
 )
 
 // OrchestratorConfig holds configuration for the lint orchestrator.
@@ -44,6 +46,8 @@ func (o *Orchestrator) WithLinters(linters []LinterEntry) *Orchestrator {
 
 // Result holds the outcome of a lint run.
 type Result struct {
+	// Report belongs to the caller until Close, including on formatting errors.
+	Report             *publication.Destination
 	StartTime          time.Time
 	TotalFiles         int
 	TotalErrors        int
@@ -57,125 +61,86 @@ type Result struct {
 	Summaries          []*LintSummary
 }
 
+func (r *Result) Close() error {
+	if r == nil || r.Report == nil {
+		return nil
+	}
+	d := r.Report
+	r.Report = nil
+	return d.Close()
+}
+
 // Run executes the full lint workflow.
 func (o *Orchestrator) Run() (*Result, error) {
-	startTime := time.Now()
+	return o.RunWithSelection(nil, nil, false)
+}
 
-	// Resolve baseline path relative to project root
-	baselineFile := o.resolveBaselinePath()
-
-	// Load baseline if requested
-	b, err := o.loadBaseline(baselineFile)
+// RunWithSelection widens a Git selection for reference changes or deletions, retaining files
+// outside the default batches and explicitly overridden types.
+func (o Orchestrator) RunWithSelection(selected *LintSummary, deletedReferences map[string]bool, skillsOnly bool) (*Result, error) {
+	if skillsOnly {
+		entry, _ := LinterForType(discovery.FileTypeSkill)
+		o.linters = []LinterEntry{entry}
+	}
+	result := &Result{StartTime: time.Now()}
+	var inputs *runInputs
+	if selected != nil {
+		// A richer batch result can replace a selection, but it cannot repair a
+		// failed request or make its input safe to overwrite.
+		if selected.operationalErr != nil {
+			return nil, selected.operationalErr
+		}
+		inputs = selected.inputs
+	}
+	opts := LinterOptions{
+		Quiet: o.cfg.Quiet, Verbose: o.cfg.Verbose, NoCycleCheck: o.cfg.NoCycleCheck,
+		DeletedReferences: deletedReferences, Exclude: o.cfg.Exclude, FollowSymlinks: o.cfg.FollowSymlinks,
+		Parallel: o.cfg.Parallel, Concurrency: o.cfg.Concurrency,
+		SkipSchemaValidation: !o.cfg.Schemas.Enabled, SchemaExtensions: o.cfg.Schemas.Extensions,
+		requiredTypes: requiredTypes(o.linters), inputs: inputs,
+	}
+	opts.inputs = opts.inputsOrDefault()
+	summaries, err := o.runAllLinters(opts, selected, skillsOnly)
 	if err != nil {
 		return nil, err
 	}
-
-	// Track totals across all linters
-	result := &Result{StartTime: startTime}
-
-	// Run all linters and collect summaries
-	allIssues, ctx, errs := o.runAllLinters(b, result)
-	if errs != nil {
-		return nil, errs
-	}
-
-	issues := o.memoryIssues(ctx)
-	if len(issues) > 0 {
-		summary := &LintSummary{ComponentType: "memory"}
-		for _, issue := range issues {
-			r := LintResult{File: issue.File, Type: "memory", Success: true}
-			categorizeIssues(&r, []cue.ValidationError{issue})
-			summary.Results = append(summary.Results, r)
-		}
-		if !o.cfg.Rules.Strict {
-			demoteSummaryWarnings(summary)
-		} else {
-			recalculateTotals(summary)
-		}
-		result.Summaries = append(result.Summaries, summary)
-		allIssues = append(allIssues, issues...)
-		if o.opts.UseBaseline && b != nil {
-			result.accumulateIgnored(FilterResults(summary, b))
-		}
-		result.TotalErrors += summary.TotalErrors
-		result.TotalWarnings += summary.TotalWarnings
-		result.TotalSuggestions += summary.TotalSuggestions
-		result.HasErrors = result.TotalErrors > 0
-	}
-
-	// Create/update baseline if requested
-	if o.opts.CreateBaseline {
-		if err := o.saveBaseline(allIssues, baselineFile); err != nil {
-			return nil, err
-		}
-		// When creating baseline, exit successfully to accept current state
-		result.HasErrors = false
-		return result, nil
-	}
-
-	// Note: Output formatting and summary printing is handled by cmd layer
-	// to avoid import cycles with the output package
-
-	return result, nil
+	return o.finish(result, opts.inputs, summaries)
 }
 
-// runAllLinters runs all configured linters and collects results.
-func (o *Orchestrator) runAllLinters(b *baseline.Baseline, result *Result) ([]cue.ValidationError, *LinterContext, error) {
-	var allIssues []cue.ValidationError
-	if len(o.linters) == 0 {
-		return allIssues, nil, nil
-	}
-
-	ctx, err := NewLinterContextWithOptions(o.cfg.Root, LinterOptions{
-		Quiet:                o.cfg.Quiet,
-		Verbose:              o.cfg.Verbose,
-		NoCycleCheck:         o.cfg.NoCycleCheck,
-		Exclude:              o.cfg.Exclude,
-		FollowSymlinks:       o.cfg.FollowSymlinks,
-		Parallel:             o.cfg.Parallel,
-		Concurrency:          o.cfg.Concurrency,
-		SkipSchemaValidation: !o.cfg.Schemas.Enabled,
-		SchemaExtensions:     o.cfg.Schemas.Extensions,
-	})
-	if err != nil {
-		return nil, nil, fmt.Errorf("initialize lint context: %w", err)
-	}
-
-	for _, l := range o.linters {
-		summary := lintBatch(ctx, l.New(ctx.RootPath))
-
-		// Relaxed runs demote warnings to suggestions before any accounting.
-		if !o.cfg.Rules.Strict {
-			demoteSummaryWarnings(summary)
+func (o *Orchestrator) runAllLinters(opts LinterOptions, selected *LintSummary, skillsOnly bool) ([]*LintSummary, error) {
+	var ctx *LinterContext
+	var err error
+	if len(o.linters) > 0 {
+		ctx, err = NewLinterContextWithOptions(o.cfg.Root, opts)
+		if err != nil {
+			return nil, fmt.Errorf("initialize lint context: %w", err)
 		}
+	}
 
-		// Skip empty results (no files of this type)
+	// Snapshot memory before any linter runs, even when discovery was empty.
+	var issues []cue.ValidationError
+	if !skillsOnly {
+		issues, err = o.memoryIssues(ctx, opts)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("check project memory: %w", err)
+	}
+	root := o.cfg.Root
+	if ctx != nil {
+		root = ctx.RootPath
+	}
+	remaining := newPendingSelection(selected, root)
+	var summaries []*LintSummary
+	for _, l := range o.linters {
+		summary := lintBatch(ctx, l.New(root))
+		if summary.operationalErr != nil {
+			return nil, summary.operationalErr
+		}
+		remaining.mergeBatch(summary)
 		if summary.TotalFiles == 0 {
 			continue
 		}
-
-		// Collect issues for baseline creation
-		if o.opts.CreateBaseline {
-			allIssues = append(allIssues, CollectAllIssues(summary)...)
-		}
-
-		// Filter with baseline if active
-		if o.opts.UseBaseline && b != nil {
-			result.accumulateIgnored(FilterResults(summary, b))
-		}
-
-		// Collect summary for compact output
-		result.Summaries = append(result.Summaries, summary)
-
-		// Accumulate totals
-		result.TotalFiles += summary.TotalFiles
-		result.TotalErrors += summary.TotalErrors
-		result.TotalWarnings += summary.TotalWarnings
-		result.TotalSuggestions += summary.TotalSuggestions
-		if summary.TotalErrors > 0 {
-			result.HasErrors = true
-		}
-		// Progressive output in verbose mode
+		summaries = append(summaries, summary)
 		if o.cfg.Verbose && !o.cfg.Quiet {
 			status := "✓"
 			if summary.TotalErrors > 0 {
@@ -184,8 +149,88 @@ func (o *Orchestrator) runAllLinters(b *baseline.Baseline, result *Result) ([]cu
 			fmt.Fprintf(os.Stderr, "  %s %s: %d files\n", status, l.Name, summary.TotalFiles)
 		}
 	}
+	if extra := remaining.summary(); extra != nil {
+		summaries = append(summaries, extra)
+	}
+	if len(issues) > 0 {
+		summary := &LintSummary{ComponentType: "memory"}
+		for _, issue := range issues {
+			r := LintResult{File: issue.File, Type: "memory", Success: true}
+			categorizeIssues(&r, []cue.ValidationError{issue})
+			summary.Results = append(summary.Results, r)
+		}
+		recalculateTotals(summary)
+		summaries = append(summaries, summary)
+	}
+	return summaries, nil
+}
 
-	return allIssues, ctx, nil
+// finish is the single publication boundary for batch and selected runs.
+// Complete discovery and check every destination before applying a baseline.
+func (o *Orchestrator) finish(result *Result, inputs *runInputs, summaries []*LintSummary) (*Result, error) {
+	for _, summary := range summaries {
+		if summary.operationalErr != nil && (o.opts.UseBaseline || o.opts.CreateBaseline || errors.Is(summary.operationalErr, discovery.ErrSourceBudget)) {
+			return nil, summary.operationalErr
+		}
+	}
+	path := o.resolveBaselinePath()
+	base, err := o.checkPublication(result, inputs, path, o.opts.CreateBaseline)
+	if err != nil {
+		result.Close()
+		return nil, err
+	}
+	if base != nil {
+		defer base.Close()
+	}
+	b, err := o.loadBaseline(path)
+	if err != nil {
+		result.Close()
+		return nil, err
+	}
+	budget := b.NewBudget()
+	var issues []cue.ValidationError
+	for _, summary := range summaries {
+		issues = append(issues, o.accountSummary(result, summary, budget)...)
+	}
+	if o.opts.CreateBaseline {
+		if err := o.saveBoundBaseline(issues, path, base); err != nil {
+			result.Close()
+			return nil, err
+		}
+		result.HasErrors = false
+	}
+	return result, nil
+}
+
+func (o *Orchestrator) accountSummary(result *Result, summary *LintSummary, b *baseline.Budget) []cue.ValidationError {
+	if !o.cfg.Rules.Strict {
+		demoteSummaryWarnings(summary)
+	}
+	var issues []cue.ValidationError
+	if o.opts.CreateBaseline {
+		issues = CollectAllIssues(summary)
+	}
+	if b != nil {
+		result.accumulateIgnored(FilterResultsWithBudget(summary, b))
+	}
+	result.Summaries = append(result.Summaries, summary)
+	result.TotalFiles += summary.TotalFiles
+	result.TotalErrors += summary.TotalErrors
+	result.TotalWarnings += summary.TotalWarnings
+	result.TotalSuggestions += summary.TotalSuggestions
+	result.HasErrors = result.TotalErrors > 0
+	return issues
+}
+
+// EmptySelection binds only the report. Empty Git selections must never
+// load, create or refresh a snapshot, even with --baseline-create.
+func (o *Orchestrator) EmptySelection() (*Result, error) {
+	result := &Result{StartTime: time.Now()}
+	if _, err := o.checkPublication(result, LinterOptions{}.inputsOrDefault(), o.resolveBaselinePath(), false); err != nil {
+		result.Close()
+		return nil, err
+	}
+	return result, nil
 }
 
 // resolveBaselinePath returns the absolute path to the baseline file.
@@ -213,12 +258,11 @@ func (o *Orchestrator) loadBaseline(baselineFile string) (*baseline.Baseline, er
 	return baseline.LoadBaseline(baselineFile)
 }
 
-// saveBaseline creates and saves a new baseline from the collected issues.
-func (o *Orchestrator) saveBaseline(issues []cue.ValidationError, baselineFile string) error {
+func (o *Orchestrator) saveBoundBaseline(issues []cue.ValidationError, baselineFile string, base *publication.Destination) error {
 	b := baseline.CreateBaseline(issues)
 	b.CreatedAt = time.Now().UTC().Format(time.RFC3339)
 
-	if err := b.SaveBaseline(baselineFile); err != nil {
+	if err := b.SaveBound(base); err != nil {
 		return fmt.Errorf("failed to save baseline: %w", err)
 	}
 
@@ -229,52 +273,37 @@ func (o *Orchestrator) saveBaseline(issues []cue.ValidationError, baselineFile s
 	return nil
 }
 
-// memoryIssues reuses component discovery, including successful empty snapshots.
-func (o *Orchestrator) memoryIssues(ctx *LinterContext) []cue.ValidationError {
-	issues := CheckClaudeLocalGitignore(o.cfg.Root)
+func (o *Orchestrator) memoryIssues(ctx *LinterContext, opts LinterOptions) ([]cue.ValidationError, error) {
+	root := o.cfg.Root
+	var fd *discovery.FileDiscovery
 	var files []discovery.File
-	var err error
 	if ctx != nil {
-		files = ctx.Files
+		root, fd, files = ctx.RootPath, ctx.Discoverer, ctx.Files
 	} else {
-		// Memory-only runs have no component context and retain soft discovery errors.
-		fd := discovery.NewFileDiscovery(o.cfg.Root, o.cfg.FollowSymlinks).WithExclude(o.cfg.Exclude)
-		files, err = fd.DiscoverFiles()
+		fd = opts.inputs.discoverer(discovery.NewFileDiscovery(root, opts.FollowSymlinks).WithExclude(opts.Exclude))
 	}
-	if err == nil {
-		issues = append(issues, CheckCombinedMemorySize(o.cfg.Root, files)...)
+	combined, err := combinedMemoryIssues(fd, files, opts.requiredTypes)
+	if err != nil {
+		return nil, err
 	}
-	return append(issues, checkReflectOutput(o.cfg.Root, o.cfg.Exclude)...)
+	issues, err := checkClaudeLocalGitignore(root, opts.inputs)
+	if err != nil {
+		return nil, err
+	}
+	kb, err := readReflectOutput(root, opts.Exclude, opts.inputs)
+	if err != nil {
+		return nil, err
+	}
+	return append(append(issues, combined...), kb...), nil
 }
 
 // ProcessSelected applies the same baseline lifecycle to an explicitly selected
 // result set, without expanding its scope to project-wide checks.
 func (o *Orchestrator) ProcessSelected(summary *LintSummary) (*Result, error) {
-	// Relaxed runs demote warnings to suggestions before totals are computed.
-	if !o.cfg.Rules.Strict {
-		demoteSummaryWarnings(summary)
+	if summary.mixedRoots && (o.opts.CreateBaseline || o.opts.UseBaseline) {
+		return nil, fmt.Errorf("baseline requires one project root")
 	}
 	recalculateTotals(summary)
-	result := &Result{StartTime: time.Now(), Summaries: []*LintSummary{summary}}
-	path := o.resolveBaselinePath()
-	if o.opts.CreateBaseline {
-		if err := o.saveBaseline(CollectAllIssues(summary), path); err != nil {
-			return nil, err
-		}
-	}
-	if o.opts.UseBaseline && !o.opts.CreateBaseline {
-		b, err := o.loadBaseline(path)
-		if err != nil {
-			return nil, err
-		}
-		if b != nil {
-			result.accumulateIgnored(FilterResults(summary, b))
-		}
-	}
-	result.TotalFiles = summary.TotalFiles
-	result.TotalErrors = summary.TotalErrors
-	result.TotalWarnings = summary.TotalWarnings
-	result.TotalSuggestions = summary.TotalSuggestions
-	result.HasErrors = summary.TotalErrors > 0 && !o.opts.CreateBaseline
-	return result, nil
+	inputs := LinterOptions{inputs: summary.inputs}.inputsOrDefault()
+	return o.finish(&Result{StartTime: time.Now()}, inputs, []*LintSummary{summary})
 }

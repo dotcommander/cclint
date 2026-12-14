@@ -115,6 +115,11 @@ func checkPath(path string, field string, filePath string, contents string) []cu
 // filesystem layout). Skips glob patterns, absolute paths, and traversal
 // paths (the latter two are already reported by checkPath).
 func validatePluginPathsExist(data map[string]any, rootPath, filePath, contents string) []cue.ValidationError {
+	return NewPluginLinter(rootPath).validatePluginPathsExist(data, filePath, contents)
+}
+
+func (l *PluginLinter) validatePluginPathsExist(data map[string]any, filePath, contents string) []cue.ValidationError {
+	rootPath := l.RootPath
 	if rootPath == "" {
 		return nil
 	}
@@ -149,7 +154,9 @@ func validatePluginPathsExist(data map[string]any, rootPath, filePath, contents 
 			}
 
 			resolved := filepath.Join(pluginDir, p)
-			if _, err := os.Stat(resolved); os.IsNotExist(err) {
+			if info, err := os.Stat(resolved); err == nil && info.Mode().IsRegular() && l.observeInput != nil {
+				l.observeInput(resolved)
+			} else if os.IsNotExist(err) {
 				warnings = append(warnings, cue.ValidationError{
 					File:     filePath,
 					Message:  fmt.Sprintf("Path '%s' in '%s' does not exist relative to plugin directory", p, field),

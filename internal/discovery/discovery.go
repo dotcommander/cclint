@@ -445,6 +445,9 @@ type FileDiscovery struct {
 	rootPath       string
 	followSymlinks bool
 	exclude        []string
+	omitted        map[string]bool
+	budget         *SourceBudget
+	inputObserver  func(string)
 }
 
 // NewFileDiscovery creates a new FileDiscovery instance
@@ -459,6 +462,28 @@ func NewFileDiscovery(rootPath string, followSymlinks bool) *FileDiscovery {
 // Patterns are matched against relative paths using doublestar.Match.
 func (fd *FileDiscovery) WithExclude(patterns []string) *FileDiscovery {
 	fd.exclude = patterns
+	return fd
+}
+
+// WithOmittedPaths hides literal, slash-separated paths absent from a selected
+// tree, even if a replacement exists in the working directory.
+func (fd *FileDiscovery) WithOmittedPaths(paths map[string]bool) *FileDiscovery {
+	fd.omitted = paths
+	return fd
+}
+
+// WithSourceBudget shares retained-source accounting across discovery instances.
+func (fd *FileDiscovery) WithSourceBudget(budget *SourceBudget) *FileDiscovery {
+	if budget == nil {
+		budget = NewSourceBudget(DefaultSourceLimit)
+	}
+	fd.budget = budget
+	return fd
+}
+
+// WithInputObserver reports component paths actually read or inspected.
+func (fd *FileDiscovery) WithInputObserver(observer func(string)) *FileDiscovery {
+	fd.inputObserver = observer
 	return fd
 }
 
@@ -519,46 +544,6 @@ func (fd *FileDiscovery) boundedStarWalk(pattern string, fileType FileType) []Fi
 func (fd *FileDiscovery) processMatch(match string, fileType FileType) (File, bool) {
 	file, ok, _ := fd.processMatchMode(match, fileType, true)
 	return file, ok
-}
-
-// allowedPath checks every descendant component, including linked ancestors.
-// The selected root itself may be a symlink; diagnostics keep logical paths.
-func (fd *FileDiscovery) allowedPath(fullPath string) bool {
-	root, err := filepath.Abs(fd.rootPath)
-	if err != nil {
-		return false
-	}
-	path, err := filepath.Abs(fullPath)
-	if err != nil {
-		return false
-	}
-	rel, err := filepath.Rel(root, path)
-	if err != nil || outsideRoot(rel) {
-		return false
-	}
-	if rel != "." {
-		current := root
-		for _, part := range strings.Split(rel, string(filepath.Separator)) {
-			current = filepath.Join(current, part)
-			info, err := os.Lstat(current)
-			if err != nil {
-				return false
-			}
-			if info.Mode()&os.ModeSymlink != 0 && !fd.followSymlinks {
-				return false
-			}
-		}
-	}
-	canonicalRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return false
-	}
-	canonicalPath, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return false
-	}
-	canonicalRel, err := filepath.Rel(canonicalRoot, canonicalPath)
-	return err == nil && !outsideRoot(canonicalRel) && !IsExcluded(filepath.ToSlash(canonicalRel), fd.exclude)
 }
 
 func outsideRoot(rel string) bool {

@@ -20,7 +20,8 @@ func LintRules(rootPath string, quiet bool, verbose bool, noCycleCheck bool, exc
 
 // RuleLinter implements ComponentLinter for .claude/rules/*.md files.
 type RuleLinter struct {
-	RootPath string
+	observeInput func(string)
+	RootPath     string
 }
 
 // Compile-time interface compliance checks
@@ -148,7 +149,7 @@ func (l *RuleLinter) ValidateBestPractices(filePath, contents string, data map[s
 	var suggestions []cue.ValidationError
 
 	// Check for @imports and validate they exist
-	importErrors := validateImportsAt(contents, l.resolveFSPath(filePath), filePath)
+	importErrors := validateImportsAt(contents, l.resolveFSPath(filePath), filePath, l.observeInput)
 	suggestions = append(suggestions, importErrors...)
 
 	return suggestions
@@ -281,10 +282,10 @@ func validateBalancedBraces(pattern string) error {
 
 // validateImports checks @import references in content
 func validateImports(contents, filePath string) []cue.ValidationError {
-	return validateImportsAt(contents, filePath, filePath)
+	return validateImportsAt(contents, filePath, filePath, nil)
 }
 
-func validateImportsAt(contents, fsPath, displayPath string) []cue.ValidationError {
+func validateImportsAt(contents, fsPath, displayPath string, observeInput func(string)) []cue.ValidationError {
 	var errors []cue.ValidationError
 
 	// Pattern to match @imports (not in code blocks)
@@ -313,7 +314,9 @@ func validateImportsAt(contents, fsPath, displayPath string) []cue.ValidationErr
 				continue
 			}
 			resolved := resolveRuleImportPath(match[1], fsPath)
-			if _, err := os.Stat(resolved); os.IsNotExist(err) {
+			if info, err := os.Stat(resolved); err == nil && info.Mode().IsRegular() && observeInput != nil {
+				observeInput(resolved)
+			} else if os.IsNotExist(err) {
 				errors = append(errors, cue.ValidationError{
 					File:     displayPath,
 					Message:  fmt.Sprintf("Import target does not exist: @%s", match[1]),

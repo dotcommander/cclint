@@ -1,8 +1,11 @@
 package lint
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +13,8 @@ import (
 	"github.com/dotcommander/cclint/internal/config"
 	"github.com/dotcommander/cclint/internal/cue"
 	"github.com/dotcommander/cclint/internal/discovery"
+	"github.com/dotcommander/cclint/internal/publication"
+	"github.com/stretchr/testify/require"
 )
 
 type recordingComponentLinter struct {
@@ -180,10 +185,11 @@ func TestRunSelectedSubset(t *testing.T) {
 	writeComponentFile(t, root, discovery.FileTypeAgent)
 	writeComponentFile(t, root, discovery.FileTypeCommand)
 	var commandCalls int
+	var contexts []*LinterContext
 	command := fakeEntry(discovery.FileTypeCommand, "commands", nil, nil, nil)
 	command.New = func(string) ComponentLinter {
 		commandCalls++
-		return &recordingComponentLinter{fileType: discovery.FileTypeCommand, typeName: "commands"}
+		return &recordingComponentLinter{fileType: discovery.FileTypeCommand, typeName: "commands", contexts: &contexts}
 	}
 
 	orch := NewOrchestrator(&config.Config{Rules: config.RulesConfig{Strict: true}, Root: root, Quiet: true}, OrchestratorConfig{}).WithLinters([]LinterEntry{command})
@@ -193,6 +199,9 @@ func TestRunSelectedSubset(t *testing.T) {
 	}
 	if commandCalls != 1 || result.TotalFiles != 1 || len(result.Summaries) != 1 || result.Summaries[0].ComponentType != "commands" {
 		t.Fatalf("subset calls command=%d, files=%d summaries=%d", commandCalls, result.TotalFiles, len(result.Summaries))
+	}
+	if len(contexts) != 1 || len(contexts[0].Files) != 2 {
+		t.Fatalf("reference dependencies missing from subset context: %+v", contexts)
 	}
 }
 
@@ -221,7 +230,7 @@ func TestRunAggregatesAndSkipsEmptySummaries(t *testing.T) {
 }
 
 func TestRunEmptySelectionDoesNotInitializeContext(t *testing.T) {
-	result, err := NewOrchestrator(&config.Config{Rules: config.RulesConfig{Strict: true}, Root: filepath.Join(t.TempDir(), "missing"), Quiet: true}, OrchestratorConfig{}).WithLinters(nil).Run()
+	result, err := NewOrchestrator(&config.Config{Rules: config.RulesConfig{Strict: true}, Root: t.TempDir(), Quiet: true}, OrchestratorConfig{}).WithLinters(nil).Run()
 	if err != nil {
 		t.Fatalf("empty run error = %v", err)
 	}
@@ -252,7 +261,11 @@ func TestLoadAndSaveBaseline(t *testing.T) {
 		t.Fatalf("missing baseline = (%v, %v), want (nil, nil)", got, err)
 	}
 	issues := []cue.ValidationError{{File: ".claude/agents/test.md", Message: "known", Severity: cue.SeverityError, Source: "test"}}
-	if err := orch.saveBaseline(issues, path); err != nil {
+	base, err := publication.Bind(path, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(orch.saveBoundBaseline(issues, path, base), base.Close()); err != nil {
 		t.Fatal(err)
 	}
 	got, err := orch.loadBaseline(path)
@@ -327,4 +340,130 @@ func TestFullLintRejectsMalformedBaselineAndCanRecreateIt(t *testing.T) {
 	if _, err := baseline.LoadBaseline(path); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// TestRetainedBudgetAcrossRoots includes previously retained source in the same invocation.
+func TestRetainedBudgetAcrossRoots(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		limit     int64
+		wantError bool
+	}{
+		{"exact", 4, false}, {"one_byte_over", 3, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first, second := t.TempDir(), t.TempDir()
+			for _, root := range []string{first, second} {
+				if err := os.WriteFile(filepath.Join(root, "settings.json"), []byte("{}"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			budget := discovery.NewSourceBudget(tc.limit)
+			inputs := &runInputs{budget: budget}
+			if _, err := NewLinterContextWithOptions(first, LinterOptions{Quiet: true, SkipSchemaValidation: true, inputs: inputs, requiredTypes: map[discovery.FileType]bool{discovery.FileTypeSettings: true}}); err != nil {
+				t.Fatal(err)
+			}
+			entry, _ := LinterForType(discovery.FileTypeSettings)
+			orch := NewOrchestrator(&config.Config{Root: second, Quiet: true, Rules: config.RulesConfig{Strict: true}}, OrchestratorConfig{}).WithLinters([]LinterEntry{entry})
+			_, err := orch.RunWithSelection(&LintSummary{inputs: inputs}, nil, false)
+			if errors.Is(err, discovery.ErrSourceBudget) != tc.wantError {
+				t.Fatalf("RunWithSelection error = %v, want budget error %v", err, tc.wantError)
+			}
+			want := int64(4)
+			if tc.wantError {
+				want = 2
+			}
+			if got := budget.RetainedBytes(); got != want {
+				t.Fatalf("retained = %d, want %d", got, want)
+			}
+		})
+	}
+}
+
+func TestSettingsLargeRuleWorkload(t *testing.T) {
+	if os.Getenv("CCLINT_LARGE_RULES") != "1" {
+		t.Skip("set CCLINT_LARGE_RULES=1 to run large workload")
+	}
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "settings.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rules := filepath.Join(root, ".claude", "rules")
+	if err := os.MkdirAll(rules, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	first := filepath.Join(rules, "000.md")
+	if err := os.WriteFile(first, []byte(strings.Repeat("x", 8<<20)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i < 512; i++ {
+		if err := os.Link(first, filepath.Join(rules, fmt.Sprintf("%03d.md", i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	budget := discovery.NewSourceBudget(discovery.DefaultSourceLimit)
+	entry, _ := LinterForType(discovery.FileTypeSettings)
+	orch := NewOrchestrator(&config.Config{Root: root, Quiet: true, Rules: config.RulesConfig{Strict: true}}, OrchestratorConfig{}).WithLinters([]LinterEntry{entry})
+	result, err := orch.RunWithSelection(&LintSummary{inputs: &runInputs{budget: budget}}, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("retained source bytes: %d", budget.RetainedBytes())
+	if got := budget.RetainedBytes(); got != 2 {
+		t.Fatalf("retained = %d, want 2 settings bytes and zero rule bytes", got)
+	}
+	var messages []string
+	for _, summary := range result.Summaries {
+		for _, issue := range CollectAllIssues(summary) {
+			if strings.HasPrefix(issue.Message, "Always-loaded memory (") {
+				messages = append(messages, issue.Message)
+			}
+		}
+	}
+	want := formatSizeWarning(512*(8<<20), 0, CombinedMemorySizeWarningKB*1024)
+	if len(messages) != 1 || messages[0] != want {
+		t.Fatalf("memory warnings = %q, want %q", messages, want)
+	}
+}
+
+func TestGitSkillScopeIsInvocationLocal(t *testing.T) {
+	root := t.TempDir()
+	const ref = "skills/router/references/routes.md"
+	const skill = "skills/router/SKILL.md"
+	writeSelectionFile(t, root, skill, "---\nname: router\ndescription: Use this skill when routing a request to a reviewer.\n---\n[Routes](references/routes.md)\n")
+	writeSelectionFile(t, root, ref, "Original\n")
+	writeSelectionFile(t, root, "agents/other.md", "---\nunclosed")
+	writeSelectionFile(t, root, "CLAUDE.local.md", "Local notes")
+	orch := NewOrchestrator(&config.Config{Root: root, Quiet: true}, OrchestratorConfig{})
+
+	check := func(result *Result, agent, memory, missing bool) {
+		t.Helper()
+		files := map[string]bool{}
+		var messages []string
+		for _, summary := range result.Summaries {
+			for _, r := range summary.Results {
+				files[r.File] = true
+			}
+			for _, issue := range CollectAllIssues(summary) {
+				messages = append(messages, issue.Message)
+			}
+		}
+		require.True(t, files[skill])
+		require.Equal(t, agent, files["agents/other.md"])
+		require.Equal(t, memory, files["CLAUDE.local.md"])
+		require.Equal(t, missing, strings.Contains(strings.Join(messages, "\n"), "references/routes.md is mentioned but does not exist"))
+	}
+
+	restricted, err := orch.RunWithSelection(nil, map[string]bool{ref: true}, true)
+	require.NoError(t, err)
+	check(restricted, false, false, true)
+
+	full, err := orch.Run()
+	require.NoError(t, err)
+	check(full, true, true, false)
+
+	entry, _ := LinterForType(discovery.FileTypeSkill)
+	ordinary, err := orch.WithLinters([]LinterEntry{entry}).Run()
+	require.NoError(t, err)
+	check(ordinary, false, true, false)
 }

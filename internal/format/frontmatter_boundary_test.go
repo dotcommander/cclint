@@ -148,3 +148,28 @@ func TestFormatterPreservesReboundYAMLAnchors(t *testing.T) {
 		t.Fatalf("formatted alias changed: %s (parse error %v)", got, err)
 	}
 }
+
+func TestFormatterPreservesMarkdownBody(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, body string }{
+		{"hard break", "first  \nsecond\t\n"},
+		{"indented", "    example \t\n    more  \n"},
+		{"fenced", "```sh\n  echo ' '  \n\t\n```  \n"},
+		{"unterminated", "````shell\n```\n\n\n"},
+		{"tilde", "~~~\n  literal\t\n\n"},
+		{"html", "<PRE class='sample'>\n  literal\t\n\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := AgentFormatter{}
+			input := "---\ndescription: Example\nname: test\n---\n" + tc.body
+			want := "---\nname: test\ndescription: Example\n---\n\n" + tc.body
+			for range 2 {
+				got, err := f.Format(input)
+				if err != nil || got != want {
+					t.Fatalf("Format = %q, %v, want %q", got, err, want)
+				}
+				input = got
+			}
+		})
+	}
+}

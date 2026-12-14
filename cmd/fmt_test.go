@@ -2,9 +2,11 @@ package cmd
 
 import (
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -75,7 +77,7 @@ func TestRunFmtWriteAndCheckModes(t *testing.T) {
 	agentDir := filepath.Join(root, ".claude", "agents")
 	require.NoError(t, os.MkdirAll(agentDir, 0o755))
 	path := filepath.Join(agentDir, "test.md")
-	unformatted := "---\nname: test\ndescription: Test agent\ntools:\n- Read\n---\n# Test\n"
+	unformatted := "---\nname: test\ndescription: Test agent\ntools:\n- Read\n---\n# Test  \nNext line\t\n"
 	require.NoError(t, os.WriteFile(path, []byte(unformatted), 0o600))
 
 	exited := 0
@@ -94,6 +96,11 @@ func TestRunFmtWriteAndCheckModes(t *testing.T) {
 	formatted, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.NotEqual(t, unformatted, string(formatted))
+	assert.Contains(t, string(formatted), "# Test  \nNext line\t\n")
+	require.NoError(t, runFmt(opts, &fmtCommand{Write: true, Args: []string{path}}))
+	files, err := filepath.Glob(filepath.Join(agentDir, ".cclint-recovery-*"))
+	require.NoError(t, err)
+	require.Len(t, files, 1)
 
 	require.NoError(t, runFmt(opts, &fmtCommand{Check: true, Args: []string{path}}))
 	assert.Zero(t, exited)
@@ -122,6 +129,7 @@ func TestEmitFormattedModePrecedence(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "original\n", string(contents), "diff must take precedence over write")
 
+	assertNoFormatterTemps(t, filepath.Dir(path))
 	require.NoError(t, emitFormatted(executionOptions{quiet: ptr(true)}, &fmtCommand{Write: true}, path, path, original, "formatted\n"))
 	contents, err = os.ReadFile(path)
 	require.NoError(t, err)
@@ -181,6 +189,7 @@ func TestResolveFileTypeOverride(t *testing.T) {
 }
 
 func TestAtomicFormatReplacementPreservesModeAndLink(t *testing.T) {
+	requireFormatExchangePlatform(t)
 	root := t.TempDir()
 	target := filepath.Join(root, "target.md")
 	link := filepath.Join(root, "link.md")
@@ -188,7 +197,21 @@ func TestAtomicFormatReplacementPreservesModeAndLink(t *testing.T) {
 	require.NoError(t, os.Symlink(target, link))
 	original, err := readFormatSource(link)
 	require.NoError(t, err)
-	require.NoError(t, replaceFormattedFile(link, original, "formatted", os.Rename))
+	editor, err := os.OpenFile(link, os.O_WRONLY, 0)
+	require.NoError(t, err)
+	defer editor.Close()
+	recovery, err := replaceFormattedFile(link, original, "formatted", exchangeFormatFiles)
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(filepath.Base(recovery), ".cclint-recovery-"))
+	retained, err := os.Stat(recovery)
+	require.NoError(t, err)
+	require.True(t, os.SameFile(original.info, retained))
+	require.NoError(t, editor.Truncate(0))
+	_, err = editor.WriteString("late editor save")
+	require.NoError(t, err)
+	saved, err := os.ReadFile(recovery)
+	require.NoError(t, err)
+	assert.Equal(t, "late editor save", string(saved))
 	info, err := os.Stat(target)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o640), info.Mode().Perm())
@@ -198,7 +221,6 @@ func TestAtomicFormatReplacementPreservesModeAndLink(t *testing.T) {
 	content, err := os.ReadFile(target)
 	require.NoError(t, err)
 	assert.Equal(t, "formatted", string(content))
-	assertNoFormatterTemps(t, root)
 }
 
 func TestAtomicFormatFailedRenamePreservesOriginal(t *testing.T) {
@@ -210,7 +232,7 @@ func TestAtomicFormatFailedRenamePreservesOriginal(t *testing.T) {
 	failure := errors.New("injected rename failure")
 	original, err := readFormatSource(path)
 	require.NoError(t, err)
-	err = replaceFormattedFile(path, original, "replacement", func(source, target string) error {
+	_, err = replaceFormattedFile(path, original, "replacement", func(source, target string) error {
 		assert.Equal(t, filepath.Dir(canonicalPath), filepath.Dir(source))
 		assert.Equal(t, canonicalPath, target)
 		prepared, readErr := os.ReadFile(source)
@@ -233,7 +255,7 @@ func assertNoFormatterTemps(t *testing.T, root string) {
 	entries, err := os.ReadDir(root)
 	require.NoError(t, err)
 	for _, entry := range entries {
-		assert.False(t, strings.HasPrefix(entry.Name(), ".cclint-fmt-"), "left temporary %s", entry.Name())
+		assert.False(t, strings.HasPrefix(entry.Name(), ".cclint-recovery-"), "left temporary %s", entry.Name())
 	}
 }
 
@@ -251,12 +273,85 @@ func TestAtomicFormatRefusesStaleInput(t *testing.T) {
 		} else {
 			require.NoError(t, os.WriteFile(path, []byte(want), 0600))
 		}
-		require.ErrorContains(t, replaceFormattedFile(path, source, "formatted", os.Rename), "changed during formatting")
+		_, err = replaceFormattedFile(path, source, "formatted", os.Rename)
+		require.ErrorContains(t, err, "changed during formatting")
 		got, err := os.ReadFile(path)
 		require.NoError(t, err)
 		assert.Equal(t, want, string(got))
 		assertNoFormatterTemps(t, filepath.Dir(path))
 	}
+}
+
+func requireFormatExchangePlatform(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("atomic exchange is unsupported on this platform")
+	}
+}
+
+func TestAtomicFormatRecoversConcurrentSave(t *testing.T) {
+	requireFormatExchangePlatform(t)
+	tests := []struct {
+		name string
+		edit func(*testing.T, string)
+		want string
+		mode os.FileMode
+	}{
+		{"bytes", func(t *testing.T, path string) {
+			require.NoError(t, os.WriteFile(path, []byte("editor changes"), 0o640))
+		}, "editor changes", 0o640},
+		{"replacement with identical bytes", func(t *testing.T, path string) {
+			require.NoError(t, os.WriteFile(path+".new", []byte("original"), 0o640))
+			require.NoError(t, os.Rename(path+".new", path))
+		}, "original", 0o640},
+		{"mode", func(t *testing.T, path string) {
+			require.NoError(t, os.Chmod(path, 0o600))
+		}, "original", 0o600},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, "agent.md")
+			require.NoError(t, os.WriteFile(path, []byte("original"), 0o640))
+			original, err := readFormatSource(path)
+			require.NoError(t, err)
+			var recovery string
+			returned, err := replaceFormattedFile(path, original, "formatted", func(source, target string) error {
+				recovery = source
+				tc.edit(t, target)
+				return exchangeFormatFiles(source, target)
+			})
+			require.ErrorContains(t, err, "changed during formatting")
+			require.NotEmpty(t, recovery)
+			require.Equal(t, recovery, returned)
+			require.ErrorContains(t, err, path)
+			require.ErrorContains(t, err, recovery)
+			got, err := os.ReadFile(recovery)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, string(got))
+			info, err := os.Stat(recovery)
+			require.NoError(t, err)
+			assert.Equal(t, tc.mode, info.Mode().Perm())
+			formatted, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, "formatted", string(formatted))
+		})
+	}
+}
+
+func TestAtomicFormatUnsupportedExchangePreservesOriginal(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "agent.md")
+	require.NoError(t, os.WriteFile(path, []byte("original"), 0o640))
+	original, err := readFormatSource(path)
+	require.NoError(t, err)
+	unsupported := errors.New("atomic exchange unsupported")
+	_, err = replaceFormattedFile(path, original, "formatted", func(_, _ string) error { return unsupported })
+	require.ErrorIs(t, err, unsupported)
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "original", string(got))
+	assertNoFormatterTemps(t, root)
 }
 
 func TestFmtWriteParentRelativeFromSymlinkedCwd(t *testing.T) {
@@ -284,4 +379,79 @@ func TestFmtWriteParentRelativeFromSymlinkedCwd(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEqual(t, unformatted, string(got))
 	assert.Contains(t, string(got), "name: sample\n")
+}
+
+type fmtFailWriter struct {
+	remaining int
+	err       error
+}
+
+func (w *fmtFailWriter) Write(p []byte) (int, error) {
+	if w.remaining == 0 {
+		return 0, w.err
+	}
+	w.remaining--
+	return len(p), nil
+}
+
+func TestFormatterOutputFailures(t *testing.T) {
+	root := t.TempDir()
+	first, second := filepath.Join(root, "one.md"), filepath.Join(root, "two.md")
+	for _, path := range []string{first, second} {
+		require.NoError(t, os.WriteFile(path, []byte("body"), 0o600))
+	}
+	opts := executionOptions{root: &root, quiet: ptr(false)}
+	fail := errors.New("stdout failed")
+	savedExit := exitFunc
+	t.Cleanup(func() { exitFunc = savedExit })
+	exitFunc = func(code int) { t.Fatalf("unexpected check-mode exit %d", code) }
+
+	for _, tc := range []struct {
+		name string
+		cmd  fmtCommand
+	}{
+		{"preview", fmtCommand{}},
+		{"diff", fmtCommand{Diff: true}},
+		{"check", fmtCommand{Check: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := tc.cmd
+			cmd.Type, cmd.Args = "agent", []string{first, second}
+			for _, remaining := range []int{0, 1, 2} {
+				cmd.stdout = &fmtFailWriter{remaining: remaining, err: fail}
+				require.ErrorIs(t, runFmt(opts, &cmd), fail)
+				cmd.stdout = &fmtFailWriter{remaining: remaining}
+				require.ErrorIs(t, runFmt(opts, &cmd), io.ErrShortWrite)
+			}
+		})
+	}
+	require.NoError(t, os.WriteFile(first, []byte("body\n"), 0o600))
+	opts.verbose = ptr(true)
+	cmd := &fmtCommand{Type: "agent", Args: []string{first}, stdout: &fmtFailWriter{err: fail}}
+	require.ErrorIs(t, runFmt(opts, cmd), fail)
+	assertNoFormatterTemps(t, root)
+}
+
+func TestFormatterFailedConfirmationReportsRecovery(t *testing.T) {
+	requireFormatExchangePlatform(t)
+	root := t.TempDir()
+	path := filepath.Join(root, "one.md")
+	require.NoError(t, os.WriteFile(path, []byte("body"), 0o600))
+	cmd := &fmtCommand{Type: "agent", Write: true, Args: []string{path}, stdout: &fmtFailWriter{}}
+	err := runFmt(executionOptions{root: &root, quiet: ptr(false)}, cmd)
+	require.ErrorIs(t, err, io.ErrShortWrite)
+	require.ErrorContains(t, err, "formatted "+path)
+	files, globErr := filepath.Glob(filepath.Join(root, ".cclint-recovery-*"))
+	require.NoError(t, globErr)
+	require.Len(t, files, 1)
+	require.ErrorContains(t, err, filepath.Base(files[0]))
+	require.Equal(t, "body", readFmtContents(t, files[0]))
+	require.Equal(t, "body\n", readFmtContents(t, path))
+}
+
+func readFmtContents(t *testing.T, path string) string {
+	t.Helper()
+	body, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return string(body)
 }

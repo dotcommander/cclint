@@ -62,7 +62,7 @@ func TestBaselineWarningReport(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := reportLintOutcome(cfg, executionOptions{}, fullLintOutcome(result), func() error { return nil }); err != nil {
+		if err := reportLintOutcome(cfg, executionOptions{}, result, func() error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 		return

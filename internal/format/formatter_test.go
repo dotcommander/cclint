@@ -42,7 +42,7 @@ Content here.
 `,
 		},
 		{
-			name: "trim trailing whitespace",
+			name: "preserve canonical markdown",
 			input: `---
 name: test-agent
 description: Test agent
@@ -738,7 +738,7 @@ func TestNormalizeMarkdownEdgeCases(t *testing.T) {
 			name:           "trailing spaces and tabs",
 			input:          "Line with spaces   \t\nAnother line\t",
 			hasFrontmatter: false,
-			expected:       "Line with spaces\nAnother line\n",
+			expected:       "Line with spaces   \t\nAnother line\t\n",
 		},
 		{
 			name:           "multiple leading newlines with frontmatter",

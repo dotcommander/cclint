@@ -50,7 +50,7 @@ func TestFmtGroupedSelection(t *testing.T) {
 func TestFmtGroupedCLIWrite(t *testing.T) {
 	t.Parallel()
 
-	root, files := writeFmtGroupedFixture(t, "# Example  \n")
+	root, files := writeFmtGroupedFixture(t, "# Example  \n\n")
 	var app cli
 	parser, err := kong.New(&app, kong.Name("cclint"))
 	if err != nil {
@@ -63,9 +63,9 @@ func TestFmtGroupedCLIWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	for component, path := range files {
-		want := "# Example\n"
+		want := "# Example  \n"
 		if component == "command" {
-			want = "# Example  \n"
+			want = "# Example  \n\n"
 		}
 		got, err := os.ReadFile(path)
 		if err != nil || string(got) != want {
