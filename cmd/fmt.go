@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,7 +43,7 @@ func runFmt(opts executionOptions, cmd *fmtCommand) error {
 	if cfg.RootExplicit {
 		selectionRoot = cfg.Root
 	}
-	filesToFormat, err := collectFilesToFormat(cmd, cfg.Root, selectionRoot, cfg.Exclude)
+	filesToFormat, err := collectFilesToFormatWithPolicy(cmd, cfg.Root, selectionRoot, cfg.Exclude, cfg.FollowSymlinks)
 	if err != nil {
 		return err
 	}
@@ -173,20 +172,11 @@ type formatSource struct {
 
 // Capture identity and bytes from the same open file.
 func readFormatSource(path string) (formatSource, error) {
-	f, err := os.Open(path)
+	data, info, err := discovery.ReadRegularFileBounded(path, discovery.MaxComponentFileBytes)
 	if err != nil {
 		return formatSource{}, err
 	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return formatSource{}, err
-	}
-	if !info.Mode().IsRegular() {
-		return formatSource{}, fmt.Errorf("cannot format non-regular file %s", path)
-	}
-	data, err := io.ReadAll(f)
-	return formatSource{info: info, text: string(data)}, err
+	return formatSource{info: info, text: string(data)}, nil
 }
 
 // replaceFormattedFile prepares the complete replacement beside the original.

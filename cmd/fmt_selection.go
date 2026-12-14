@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,10 @@ import (
 
 // collectFilesToFormat determines which files to format based on args and flags.
 func collectFilesToFormat(cmd *fmtCommand, rootPath, selectionRoot string, exclude []string) ([]string, error) {
+	return collectFilesToFormatWithPolicy(cmd, rootPath, selectionRoot, exclude, false)
+}
+
+func collectFilesToFormatWithPolicy(cmd *fmtCommand, rootPath, selectionRoot string, exclude []string, followSymlinks bool) ([]string, error) {
 	// 1. Explicit --file flag
 	if len(cmd.Files) > 0 {
 		// Preserve --file's historical cwd/tilde expansion without allowing
@@ -50,7 +55,7 @@ func collectFilesToFormat(cmd *fmtCommand, rootPath, selectionRoot string, exclu
 		if err != nil {
 			return nil, err
 		}
-		resolved, err := resolvePathArgs(paths)
+		resolved, err := resolvePathArgsWithPolicy(paths, rootPath, exclude, followSymlinks)
 		if err != nil {
 			return nil, err
 		}
@@ -80,11 +85,11 @@ func collectFilesToFormat(cmd *fmtCommand, rootPath, selectionRoot string, exclu
 			}
 			requestedTypes = []string{cmd.Type}
 		}
-		return discoverFilesByType(rootPath, exclude, requestedTypes...)
+		return discoverFilesByType(rootPath, exclude, followSymlinks, requestedTypes...)
 	}
 
 	// 5. No args: discover all component files
-	return discoverAllFiles(rootPath, exclude)
+	return discoverAllFiles(rootPath, exclude, followSymlinks)
 }
 
 // resolveFmtSelectionPaths applies only an explicit project root to selections.
@@ -109,6 +114,10 @@ func resolveFmtSelectionPaths(paths []string, rootPath string) ([]string, error)
 
 // resolvePathArgs expands a list of file/directory paths into individual file paths.
 func resolvePathArgs(paths []string) ([]string, error) {
+	return resolvePathArgsWithPolicy(paths, "", nil, false)
+}
+
+func resolvePathArgsWithPolicy(paths []string, rootPath string, exclude []string, followSymlinks bool) ([]string, error) {
 	var files []string
 	for _, path := range paths {
 		// Stat the lexically-resolved absolute path so cwd-relative paths with
@@ -127,7 +136,7 @@ func resolvePathArgs(paths []string) ([]string, error) {
 			continue
 		}
 
-		dirFiles, err := discoverFilesInDir(absolutePath)
+		dirFiles, err := discoverFilesInDirWithPolicy(absolutePath, rootPath, exclude, followSymlinks)
 		if err != nil {
 			return nil, err
 		}
@@ -138,14 +147,49 @@ func resolvePathArgs(paths []string) ([]string, error) {
 
 // discoverFilesInDir finds all .md files in a directory.
 func discoverFilesInDir(dirPath string) ([]string, error) {
+	return discoverFilesInDirWithPolicy(dirPath, "", nil, false)
+}
+
+func discoverFilesInDirWithPolicy(dirPath, rootPath string, exclude []string, followSymlinks bool) ([]string, error) {
+	boundaryRoot := dirPath
+	if rootPath != "" {
+		if absRoot, err := filepath.Abs(rootPath); err == nil {
+			if rel, relErr := filepath.Rel(absRoot, dirPath); relErr == nil && filepath.IsLocal(rel) {
+				boundaryRoot = absRoot
+			}
+		}
+	}
+	selector := discovery.NewFileDiscovery(boundaryRoot, followSymlinks).WithExclude(exclude)
+
 	var files []string
-	err := filepath.Walk(dirPath, func(path string, info os.FileInfo, err error) error {
+	err := filepath.WalkDir(dirPath, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if !info.IsDir() && strings.HasSuffix(strings.ToLower(path), ".md") {
-			files = append(files, path)
+		rel, relErr := filepath.Rel(boundaryRoot, path)
+		inBoundary := relErr == nil && filepath.IsLocal(rel)
+		if d.IsDir() {
+			if path != dirPath && strings.HasPrefix(d.Name(), ".") && d.Name() != ".claude" && d.Name() != ".claude-plugin" {
+				return filepath.SkipDir
+			}
+			if path != dirPath && (d.Name() == "node_modules" || d.Name() == "vendor") {
+				return filepath.SkipDir
+			}
+			if inBoundary && len(exclude) > 0 && discovery.IsExcluded(filepath.ToSlash(rel), exclude) {
+				return filepath.SkipDir
+			}
+			return nil
 		}
+		if !strings.HasSuffix(strings.ToLower(path), ".md") {
+			return nil
+		}
+		if !followSymlinks && !d.Type().IsRegular() {
+			return nil
+		}
+		if !inBoundary || !selector.AllowsPath(filepath.ToSlash(rel)) {
+			return nil
+		}
+		files = append(files, path)
 		return nil
 	})
 	return files, err
@@ -160,7 +204,7 @@ func parseFormattableType(name string) (discovery.FileType, error) {
 }
 
 // discoverFilesByType selects requested component types in one discovery pass.
-func discoverFilesByType(rootPath string, exclude []string, componentTypes ...string) ([]string, error) {
+func discoverFilesByType(rootPath string, exclude []string, followSymlinks bool, componentTypes ...string) ([]string, error) {
 	targetTypes := make(map[discovery.FileType]bool, len(componentTypes))
 	for _, componentType := range componentTypes {
 		targetType, err := parseFormattableType(componentType)
@@ -170,7 +214,7 @@ func discoverFilesByType(rootPath string, exclude []string, componentTypes ...st
 		targetTypes[targetType] = true
 	}
 
-	discoverer := discovery.NewFileDiscovery(rootPath, false).WithExclude(exclude)
+	discoverer := discovery.NewFileDiscovery(rootPath, followSymlinks).WithExclude(exclude)
 	allFiles, err := discoverer.DiscoverPathsOfTypes(targetTypes)
 	if err != nil {
 		return nil, err
@@ -187,8 +231,8 @@ func discoverFilesByType(rootPath string, exclude []string, componentTypes ...st
 }
 
 // discoverAllFiles discovers all component files.
-func discoverAllFiles(rootPath string, exclude []string) ([]string, error) {
-	discoverer := discovery.NewFileDiscovery(rootPath, false).WithExclude(exclude)
+func discoverAllFiles(rootPath string, exclude []string, followSymlinks bool) ([]string, error) {
+	discoverer := discovery.NewFileDiscovery(rootPath, followSymlinks).WithExclude(exclude)
 	allFiles, err := discoverer.DiscoverPaths()
 	if err != nil {
 		return nil, err
