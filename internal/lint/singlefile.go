@@ -54,6 +54,7 @@ type SingleFileLinterContext struct {
 	// Optional invocation state belongs to LintFiles, never standalone calls.
 	discoveryCache *DiscoveryCache
 	invocation     *singleFileInvocation
+	Exclude        []string
 }
 
 // SingleFileRequest groups the inputs needed for a single-file lint run.
@@ -69,6 +70,7 @@ type SingleFileRequest struct {
 	// schemas before validation runs.
 	SkipSchemaValidation bool
 	SchemaExtensions     map[string]any
+	Exclude              []string
 	invocation           *singleFileInvocation
 }
 
@@ -185,7 +187,11 @@ func lintSingleFileRequest(req SingleFileRequest) (*LintSummary, error) {
 	if !ok {
 		return nil, fmt.Errorf("unsupported file type: %s", ctx.File.Type.String())
 	}
-	result := lintComponent(ctx, entry.New(ctx.RootPath))
+	linter := entry.New(ctx.RootPath)
+	if sl, ok := linter.(*SkillLinter); ok && len(sl.Exclude) == 0 && len(ctx.Exclude) > 0 {
+		sl.Exclude = ctx.Exclude
+	}
+	result := lintComponent(ctx, linter)
 	result.Warnings = append(result.Warnings, ctx.Warnings...)
 	result.Success = len(result.Errors) == 0
 
@@ -258,6 +264,7 @@ func LintFilesWithOptions(filePaths []string, rootPath, typeOverride string, opt
 			Verbose:              opts.Verbose,
 			SkipSchemaValidation: opts.SkipSchemaValidation,
 			SchemaExtensions:     opts.SchemaExtensions,
+			Exclude:              opts.Exclude,
 			invocation:           invocation,
 		})
 		if err != nil {

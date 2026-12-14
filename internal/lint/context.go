@@ -3,6 +3,8 @@ package lint
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/dotcommander/cclint/internal/crossfile"
@@ -23,6 +25,7 @@ type LinterContext struct {
 	Discoverer     *discovery.FileDiscovery
 	Files          []discovery.File
 	CrossValidator *crossfile.CrossFileValidator
+	Exclude        []string
 	// Parallel enables concurrent per-file linting inside batch runs.
 	// Zero values mean sequential execution for all pre-existing callers.
 	Parallel    bool
@@ -67,6 +70,12 @@ func NewLinterContextWithOptions(rootPath string, opts LinterOptions) (*LinterCo
 		if err != nil {
 			return nil, fmt.Errorf("error finding project root: %w", err)
 		}
+	} else {
+		absRoot, err := filepath.Abs(rootPath)
+		if err != nil {
+			return nil, fmt.Errorf("invalid root path: %w", err)
+		}
+		rootPath = absRoot
 	}
 
 	// Initialize validator unless schema validation is intentionally skipped.
@@ -109,6 +118,7 @@ func NewLinterContextWithOptions(rootPath string, opts LinterOptions) (*LinterCo
 		Discoverer:     discoverer,
 		Files:          files,
 		CrossValidator: crossValidator,
+		Exclude:        slices.Clone(opts.Exclude),
 		Parallel:       opts.Parallel,
 		Concurrency:    opts.Concurrency,
 	}, nil

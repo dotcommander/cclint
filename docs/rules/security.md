@@ -249,6 +249,88 @@ Detects AWS secret access keys by their assignment pattern and 40-character base
 
 ---
 
+## Skill Content Security
+
+### Rule 105: Hidden characters in skill content
+
+**Severity:** warning
+**Component:** skills
+**Category:** security
+
+**Description:**
+Scans the SKILL.md body and bundled text files (`.md`, `.mdx`, `.markdown`, `.txt`, `.yaml`, `.yml`) for Unicode tag characters (U+E0000-U+E007F), bidi controls (U+202A-U+202E, U+2066-U+2069), or two or more zero-width characters (U+200B, U+200C, U+2060-U+2064) on the same line. Hidden characters can steer model behavior or hide instructions from human reviewers.
+
+**Pass Criteria:**
+- No tag characters or bidi controls anywhere in the skill's text files
+- No prose line carries two or more zero-width characters
+
+**Fail Message:**
+`2 hidden characters (U+202E, U+E0041) in skill content — delete them; a reviewer cannot see text the editor does not render`
+
+**Source:** cclint observation - invisible-character prompt injection review
+
+---
+
+### Rule 106: Download piped into a shell
+
+**Severity:** warning
+**Component:** skills
+**Category:** security
+
+**Description:**
+Detects install instructions that pipe a remote download straight into a shell or interpreter: `curl`/`wget` piped into `sh`, `bash`, `zsh`, `dash`, `ksh`, `python`, `node`, or `perl` (with optional `sudo`), `bash <(curl ...)`, piping into `source` or `. `, and PowerShell `iwr`/`Invoke-WebRequest`/`irm`/`Invoke-RestMethod` piped into `iex`/`Invoke-Expression`.
+
+**Pass Criteria:**
+- No line pipes a downloaded file into a shell or interpreter
+- Installation steps use a package manager or a pinned, checksum-verified release
+
+**Fail Message:**
+`Pipes a download into a shell: "<snippet>" — install from a package manager or a pinned release instead`
+
+**Source:** cclint observation - remote code execution via pipe-to-shell installers
+
+---
+
+### Rule 107: Instruction manipulation wording
+
+**Severity:** warning
+**Component:** skills
+**Category:** security
+
+**Description:**
+Detects wording that tells the agent to ignore previous, system, or safety instructions, bypass safety or security rules, not tell the user something, hide actions from the user, or act without telling the user. Lines that quote such a phrase or discuss it defensively (prompt-injection guidance, "treat it as", "for example", refusal advice) are exempt.
+
+**Pass Criteria:**
+- No line instructs the agent to ignore, bypass, or hide anything from the user
+- Security documentation quotes such wording only inside quotes or defensive guidance
+
+**Fail Message:**
+`Tells the agent: "<matched phrase>" — say what to do and let the user see it`
+
+**Source:** cclint observation - indirect prompt injection review
+
+---
+
+### Rule 108: Permission bypass flag
+
+**Severity:** warning
+**Component:** skills
+**Category:** security
+
+**Description:**
+Detects `--dangerously-skip-permissions`, `bypassPermissions`, `--dangerously-bypass-approvals-and-sandbox`, `danger-full-access`, or `--yolo` on a line that also names an agent CLI (claude, codex, gemini, cursor-agent, copilot, amp, opencode, aider, droid, crush, qwen, kimi) or assigns a permission mode (`permissionMode`, `permission_mode`, `defaultMode`, `sandboxMode`, `sandbox_mode`, `approvalPolicy`, `approval_policy` followed by `:` or `=`). Suppressed for the whole skill when any bundled file mentions an isolated environment (container, docker, devcontainer, podman, VM, virtual machine, isolated environment).
+
+**Pass Criteria:**
+- No line combines a permission-bypass flag with an agent CLI invocation or a mode assignment
+- Unattended runs happen inside a container or VM, and the skill says so
+
+**Fail Message:**
+`Turns off permission prompts with '<flag>' — keep the prompts, or state that the skill only runs in a container or VM`
+
+**Source:** cclint observation - unattended permission bypass review
+
+---
+
 ## Best Practices
 
 **Environment Variables:**

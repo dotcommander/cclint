@@ -53,10 +53,11 @@ func validateCommandSpecific(data map[string]any, filePath string, contents stri
 	if name, ok := data["name"].(string); ok && name != "" {
 		if problem := nameCharacterProblem(name); problem != "" {
 			errors = append(errors, cue.ValidationError{
-				File:     filePath,
-				Message:  fmt.Sprintf("Command name '%s' contains %s; Claude Code ignores such commands until renamed (v2.1.299+)", name, problem),
-				Severity: cue.SeverityError,
-				Source:   cue.SourceAnthropicDocs,
+				File:         filePath,
+				Message:      fmt.Sprintf("Command name '%s' contains %s; Claude Code ignores such commands until renamed (v2.1.299+)", name, problem),
+				Severity:     cue.SeverityError,
+				Source:       cue.SourceAnthropicDocs,
+				LoadBlocking: true,
 			})
 		}
 		if !isKebabCase(name) {
@@ -73,10 +74,11 @@ func validateCommandSpecific(data map[string]any, filePath string, contents stri
 	if fileBase != "" {
 		if problem := nameCharacterProblem(fileBase); problem != "" {
 			errors = append(errors, cue.ValidationError{
-				File:     filePath,
-				Message:  fmt.Sprintf("Command file name '%s' contains %s; Claude Code ignores such commands until renamed (v2.1.299+)", fileBase, problem),
-				Severity: cue.SeverityError,
-				Source:   cue.SourceAnthropicDocs,
+				File:         filePath,
+				Message:      fmt.Sprintf("Command file name '%s' contains %s; Claude Code ignores such commands until renamed (v2.1.299+)", fileBase, problem),
+				Severity:     cue.SeverityError,
+				Source:       cue.SourceAnthropicDocs,
+				LoadBlocking: true,
 			})
 		}
 	}

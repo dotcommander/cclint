@@ -17,6 +17,7 @@ import (
 // cross-file validation, scoring, improvements, and batch post-processing.
 type SkillLinter struct {
 	RootPath string
+	Exclude  []string
 }
 
 // Compile-time interface compliance checks
@@ -67,10 +68,11 @@ func (l *SkillLinter) PreValidate(filePath, contents string) []cue.ValidationErr
 	if !isSpecialDir {
 		if problem := nameCharacterProblem(parentDir); problem != "" {
 			errors = append(errors, cue.ValidationError{
-				File:     filePath,
-				Message:  fmt.Sprintf("Skill folder name '%s' contains %s; Claude Code ignores such skills until renamed (v2.1.299+)", parentDir, problem),
-				Severity: cue.SeverityError,
-				Source:   cue.SourceAnthropicDocs,
+				File:         filePath,
+				Message:      fmt.Sprintf("Skill folder name '%s' contains %s; Claude Code ignores such skills until renamed (v2.1.299+)", parentDir, problem),
+				Severity:     cue.SeverityError,
+				Source:       cue.SourceAnthropicDocs,
+				LoadBlocking: true,
 			})
 		}
 	}
@@ -78,11 +80,12 @@ func (l *SkillLinter) PreValidate(filePath, contents string) []cue.ValidationErr
 	// Check not empty
 	if len(strings.TrimSpace(contents)) == 0 {
 		errors = append(errors, cue.ValidationError{
-			File:     filePath,
-			Message:  "Skill file is empty",
-			Severity: cue.SeverityError,
-			Source:   cue.SourceAnthropicDocs,
-			Abort:    true,
+			File:         filePath,
+			Message:      "Skill file is empty",
+			Severity:     cue.SeverityError,
+			Source:       cue.SourceAnthropicDocs,
+			Abort:        true,
+			LoadBlocking: true,
 		})
 	}
 
@@ -140,7 +143,7 @@ func (l *SkillLinter) ValidateSpecific(data map[string]any, filePath, contents s
 
 // ValidateBestPractices implements BestPracticeValidator interface
 func (l *SkillLinter) ValidateBestPractices(filePath, contents string, data map[string]any) []cue.ValidationError {
-	return validateSkillBestPractices(filePath, contents, data, l.RootPath)
+	return validateSkillBestPracticesWithExclude(filePath, contents, data, l.RootPath, l.Exclude)
 }
 
 // ValidateCrossFile implements CrossFileValidatable interface

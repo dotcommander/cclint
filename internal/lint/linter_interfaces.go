@@ -143,6 +143,7 @@ func lintFileCore(filePath, contents string, linter ComponentLinter, validator *
 			result.Quality = score
 		}
 	}
+	capScoreForLoadBlocking(&result)
 
 	// Improvement recommendations - optional capability
 	if imp, ok := linter.(Improvable); ok {
@@ -158,6 +159,39 @@ func lintFileCore(filePath, contents string, linter ComponentLinter, validator *
 
 	result.Success = len(result.Errors) == 0
 	return result
+}
+
+// loadBlockingScoreCap is the maximum Overall quality score for a component
+// carrying a load-blocking error. 59 lands in tier C: a component Claude Code
+// refuses to load cannot score into a passing tier (B starts at 70).
+const loadBlockingScoreCap = 59
+
+// capScoreForLoadBlocking caps result.Quality.Overall at loadBlockingScoreCap
+// when any collected issue is load-blocking (Claude Code will not load the
+// component, so a high tier would misrepresent it) and recomputes the tier.
+// Results without a score or without such an issue are left untouched. Paths
+// that abort before scoring never reach this helper and stay score-less.
+func capScoreForLoadBlocking(result *LintResult) {
+	if result.Quality == nil || !hasLoadBlockingIssue(result) {
+		return
+	}
+	result.Quality.Overall = min(result.Quality.Overall, loadBlockingScoreCap)
+	result.Quality.Tier = scoring.TierFromScore(result.Quality.Overall)
+}
+
+// hasLoadBlockingIssue reports whether any issue collected on result is
+// load-blocking. Producers currently set LoadBlocking only on SeverityError
+// issues (which categorize into Errors), but every issue collection is
+// scanned so a future producer on another severity still takes effect.
+func hasLoadBlockingIssue(result *LintResult) bool {
+	for _, issues := range [][]cue.ValidationError{result.Errors, result.Warnings, result.Suggestions} {
+		for _, issue := range issues {
+			if issue.LoadBlocking {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // runPreValidation runs pre-validation checks and returns true if validation should abort.
@@ -301,6 +335,9 @@ type BatchPostProcessor interface {
 // lintBatch is the generic batch linting function.
 // It orchestrates batch linting using a ComponentLinter.
 func lintBatch(ctx *LinterContext, linter ComponentLinter) *LintSummary {
+	if sl, ok := linter.(*SkillLinter); ok && len(sl.Exclude) == 0 && len(ctx.Exclude) > 0 {
+		sl.Exclude = ctx.Exclude
+	}
 	files := ctx.FilterFilesByType(linter.FileType())
 	summary := ctx.NewSummary(len(files))
 	summary.ComponentType = linter.Type()

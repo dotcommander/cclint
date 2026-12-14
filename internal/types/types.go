@@ -16,6 +16,11 @@ type ValidationError struct {
 	// prior strings.Contains(Message, "is empty") sniff). This is an
 	// internal control-flow flag and is not emitted to JSON output.
 	Abort bool `json:"-"`
+	// LoadBlocking, when true, marks an error that means Claude Code will not
+	// load the component at all (unloadable name characters, empty skill
+	// file). Quality scoring caps such components below the passing tiers.
+	// Like Abort, this is an internal flag and is not emitted to JSON output.
+	LoadBlocking bool `json:"-"`
 }
 
 // Rule source constants.

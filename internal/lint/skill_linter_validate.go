@@ -158,11 +158,12 @@ func validateSkillName(name, filePath, contents string) []cue.ValidationError {
 
 	if problem := nameCharacterProblem(name); problem != "" {
 		errors = append(errors, cue.ValidationError{
-			File:     filePath,
-			Message:  fmt.Sprintf("Skill name '%s' contains %s; Claude Code ignores such names until renamed (v2.1.299+)", name, problem),
-			Severity: cue.SeverityError,
-			Source:   cue.SourceAnthropicDocs,
-			Line:     textutil.FindFrontmatterFieldLine(contents, "name"),
+			File:         filePath,
+			Message:      fmt.Sprintf("Skill name '%s' contains %s; Claude Code ignores such names until renamed (v2.1.299+)", name, problem),
+			Severity:     cue.SeverityError,
+			Source:       cue.SourceAnthropicDocs,
+			Line:         textutil.FindFrontmatterFieldLine(contents, "name"),
+			LoadBlocking: true,
 		})
 	}
 

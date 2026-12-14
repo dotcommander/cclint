@@ -3,6 +3,7 @@ package lint
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 
 	"github.com/dotcommander/cclint/internal/cue"
 	"github.com/dotcommander/cclint/internal/discovery"
@@ -147,5 +148,6 @@ func newSingleFileLinterContext(req SingleFileRequest) (*SingleFileLinterContext
 		Warnings:       warnings,
 		discoveryCache: req.DiscoveryCache,
 		invocation:     req.invocation,
+		Exclude:        slices.Clone(req.Exclude),
 	}, nil
 }

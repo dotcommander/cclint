@@ -48,23 +48,32 @@ func LintSkills(rootPath string, quiet bool, verbose bool, noCycleCheck bool, ex
 
 // validateSkillBestPractices checks opinionated best practices for skills
 func validateSkillBestPractices(filePath string, contents string, fmData map[string]any, root ...string) []cue.ValidationError {
+	firstRoot := ""
+	if len(root) > 0 {
+		firstRoot = root[0]
+	}
+	return validateSkillBestPracticesWithExclude(filePath, contents, fmData, firstRoot, nil)
+}
+
+func validateSkillBestPracticesWithExclude(filePath string, contents string, fmData map[string]any, rootPath string, exclude []string) []cue.ValidationError {
 	suggestions := validateBasicSkillFields(fmData, filePath, contents)
 	suggestions = append(suggestions, validateSkillContentSections(filePath, contents)...)
 	suggestions = append(suggestions, textutil.ValidateToolFieldName(fmData, filePath, contents, "skill")...)
 	suggestions = append(suggestions, validateAgentSkillsOSpecFields(fmData, filePath, contents)...)
 	directoryPath := filePath
-	if len(root) > 0 && root[0] != "" && !filepath.IsAbs(filePath) {
-		directoryPath = filepath.Join(root[0], filePath)
+	if rootPath != "" && !filepath.IsAbs(filePath) {
+		directoryPath = filepath.Join(rootPath, filePath)
 	}
 	directoryIssues := ValidateSkillDirectory(directoryPath, contents)
-	if len(root) > 0 && root[0] != "" {
+	if rootPath != "" {
 		for i := range directoryIssues {
-			if rel, err := filepath.Rel(root[0], directoryIssues[i].File); err == nil {
+			if rel, err := filepath.Rel(rootPath, directoryIssues[i].File); err == nil {
 				directoryIssues[i].File = filepath.ToSlash(rel)
 			}
 		}
 	}
 	suggestions = append(suggestions, directoryIssues...)
+	suggestions = append(suggestions, validateSkillContentSecurityWithExclude(filePath, contents, directoryPath, rootPath, exclude)...)
 	return suggestions
 }
 
