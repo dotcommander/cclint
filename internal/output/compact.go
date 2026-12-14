@@ -14,23 +14,19 @@ import (
 // CompactFormatter formats output in a compact, summary-first style.
 // It collects all component results and displays them together.
 type CompactFormatter struct {
-	quiet            bool
-	verbose          bool
-	colorize         bool
-	showScores       bool
-	showImprovements bool
-	startTime        time.Time
+	quiet     bool
+	verbose   bool
+	colorize  bool
+	startTime time.Time
 }
 
 // NewCompactFormatter creates a new CompactFormatter.
-func NewCompactFormatter(quiet, verbose, showScores, showImprovements bool, startTime time.Time) *CompactFormatter {
+func NewCompactFormatter(quiet, verbose, _, _ bool, startTime time.Time) *CompactFormatter {
 	return &CompactFormatter{
-		quiet:            quiet,
-		verbose:          verbose,
-		colorize:         true,
-		showScores:       showScores,
-		showImprovements: showImprovements,
-		startTime:        startTime,
+		quiet:     quiet,
+		verbose:   verbose,
+		colorize:  true,
+		startTime: startTime,
 	}
 }
 

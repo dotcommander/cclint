@@ -42,7 +42,7 @@ func (f *MarkdownFormatter) Format(summary *lint.LintSummary) error {
 func (f *MarkdownFormatter) writeHeader(builder *strings.Builder, summary *lint.LintSummary) {
 	builder.WriteString("# CCLint Report\n\n")
 	fmt.Fprintf(builder, "**Generated:** %s\n\n", time.Now().Format("2006-01-02 15:04:05"))
-	fmt.Fprintf(builder, "**Project:** %s\n\n", detectProjectRootForMarkdown())
+	fmt.Fprintf(builder, "**Project:** ./\n\n")
 	fmt.Fprintf(builder, "**Duration:** %v\n\n", time.Since(summary.StartTime).Round(time.Millisecond))
 	builder.WriteString(strings.Repeat("-", 50) + "\n\n")
 }
@@ -191,12 +191,6 @@ func createAnchor(text string) string {
 	anchor = strings.ReplaceAll(anchor, ".", "")
 	anchor = strings.ReplaceAll(anchor, "/", "-")
 	return anchor
-}
-
-// detectProjectRootForMarkdown detects and returns the project root
-func detectProjectRootForMarkdown() string {
-	// This is a simplified version - in practice, would use the project detector
-	return "./"
 }
 
 // formatSourceTag formats the source tag for display

@@ -52,9 +52,6 @@ func (f *ConsoleFormatter) Format(summary *lint.LintSummary) error {
 		return nil
 	}
 
-	// Show header
-	f.printHeader(summary)
-
 	// Show file results
 	f.printFileResults(summary)
 
@@ -65,11 +62,6 @@ func (f *ConsoleFormatter) Format(summary *lint.LintSummary) error {
 	f.printConclusion(summary)
 
 	return nil
-}
-
-// printHeader prints the report header
-func (f *ConsoleFormatter) printHeader(summary *lint.LintSummary) {
-	// No header in simplified UX
 }
 
 // printFileResults prints results for each file
