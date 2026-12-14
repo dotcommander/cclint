@@ -81,7 +81,7 @@ func checkReflectOutput(rootPath string, exclude []string) []cue.ValidationError
 			})
 		}
 
-		data, readErr := os.ReadFile(path)
+		data, _, readErr := discovery.ReadRegularFileBounded(path, discovery.MaxComponentFileBytes)
 		if readErr != nil {
 			return nil
 		}

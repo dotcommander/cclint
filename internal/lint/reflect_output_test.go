@@ -145,3 +145,22 @@ func TestCheckReflectOutput_Recursive(t *testing.T) {
 		t.Errorf("CheckReflectOutput() should flag nested kb/go/bad.md, got 0 errors")
 	}
 }
+
+func TestCheckReflectOutput_SkipsOversizedFile(t *testing.T) {
+	tmpDir := t.TempDir()
+	kbDir := filepath.Join(tmpDir, "kb")
+	if err := os.MkdirAll(kbDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	huge := filepath.Join(kbDir, "valid-slug-name.md")
+	if err := os.WriteFile(huge, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(huge, 11<<20); err != nil {
+		t.Fatal(err)
+	}
+	errors := CheckReflectOutput(tmpDir)
+	if len(errors) != 0 {
+		t.Fatalf("CheckReflectOutput() on oversized file = %+v, want 0 content errors", errors)
+	}
+}
